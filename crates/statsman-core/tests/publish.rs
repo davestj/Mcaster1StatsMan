@@ -3,7 +3,9 @@
 #![cfg(unix)]
 
 use sqlx::MySqlPool;
+use statsman_core::backup;
 use statsman_core::config::{Config, Database};
+use statsman_core::crypto::Vault;
 use statsman_core::db;
 use statsman_core::publish::{self, NewUpload, Publisher};
 use std::os::unix::fs::PermissionsExt;
@@ -117,6 +119,7 @@ async fn pages_and_backups_arrive() {
     };
     let pool = db::setup(&database).await.unwrap();
     seed(&pool).await;
+    let vault = Vault::open(&ssh_dir.join("k.key")).unwrap();
     let p = Publisher {
         db: pool.clone(),
         config: Config {
@@ -124,6 +127,7 @@ async fn pages_and_backups_arrive() {
             ssh_config: Some(ssh_config),
             ..Default::default()
         },
+        vault: vault.clone(),
         data_dir: dir.clone(),
         updates: Default::default(),
     };
@@ -152,6 +156,10 @@ async fn pages_and_backups_arrive() {
     // Backups by both methods and locally; folders are created when missing.
     let refused = add(&p, "bad", None, "sftp", "web1:/var/www/x/html/b").await.unwrap_err();
     assert!(refused.to_string().contains("web folder"));
+    let early = add(&p, "early", None, "sftp", "web1:/b").await.unwrap_err();
+    assert!(early.to_string().contains("passphrase"), "never unencrypted: {early}");
+    assert!(backup::set_passphrase(&pool, &vault, "too short").await.is_err());
+    backup::set_passphrase(&pool, &vault, "a long passphrase").await.unwrap();
     let local = dir.join("kept/here");
     std::fs::create_dir(site.join("scpb")).unwrap();
     add(&p, "b1", None, "sftp", &format!("{web}/sftpb")).await.unwrap();
@@ -166,11 +174,17 @@ async fn pages_and_backups_arrive() {
         assert_eq!(mode, 0o600, "{name}");
 
         // The only test of a backup that counts: restore it.
+        let bytes = std::fs::read(&files[0]).unwrap();
+        assert!(bytes.starts_with(b"age-encryption.org/v1"), "{name} is encrypted");
+        assert!(files[0].to_string_lossy().ends_with(".sql.gz.age"));
+        let sql = ssh_dir.join("restore.sql");
+        let out = std::fs::File::create(&sql).unwrap();
+        backup::open(&bytes[..], "a long passphrase", out).unwrap();
         let copy = format!("{}_{name}", database.name);
         let script = format!(
             "mariadb --no-defaults -S '{socket}' -uroot -e 'CREATE DATABASE {copy}' &&
-             gunzip -c '{}' | mariadb --no-defaults -S '{socket}' -uroot {copy}",
-            files[0].display()
+             mariadb --no-defaults -S '{socket}' -uroot {copy} < '{}'",
+            sql.display()
         );
         assert!(Command::new("sh").args(["-c", &script]).status().unwrap().success());
         let restored = db::connect(&Database { name: copy, ..database.clone() }).await.unwrap();

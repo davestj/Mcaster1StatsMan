@@ -1,15 +1,14 @@
-//! The settings screen: settings file, history limits, web logins, uploads.
-//! SPOI: every web user can use all of this (see SPOI.md).
+//! The settings screen: settings file, history limits, uploads.
 
 use crate::api::{ApiError, ApiResult, bad};
-use crate::{App, auth, tls};
+use crate::{App, staff, tls};
 use axum::Json;
 use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use statsman_core::config::{Config, Web};
 use statsman_core::publish::{self, NewUpload};
-use statsman_core::{db, maintenance};
+use statsman_core::{backup, db, maintenance};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -21,6 +20,12 @@ pub struct Settings {
     ssh_config: String,
     raw_days: i64,
     five_minute_days: i64,
+    listener_days: i64,
+    #[serde(default)]
+    has_backup_passphrase: bool,
+    /// Only sent by the page, and only when changed.
+    #[serde(default, skip_serializing)]
+    backup_passphrase: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,17 +92,28 @@ pub async fn get(State(app): State<App>) -> ApiResult {
         ssh_config: text(&config.ssh_config),
         raw_days: days("raw_days", maintenance::RAW_DAYS).await?,
         five_minute_days: days("five_minute_days", maintenance::FIVE_MINUTE_DAYS).await?,
+        listener_days: days("listener_days", maintenance::LISTENER_DAYS).await?,
+        has_backup_passphrase: backup::has_passphrase(&app.db).await?,
+        backup_passphrase: None,
     };
     Ok(Json(json!({ "file": app.config_path, "settings": settings })))
 }
 
 /// Saves everything, after making sure StatsMan can still start with it.
 pub async fn put(State(app): State<App>, Json(s): Json<Settings>) -> ApiResult {
-    for days in [s.raw_days, s.five_minute_days] {
+    for days in [s.raw_days, s.five_minute_days, s.listener_days] {
         if !(1..=3650).contains(&days) {
             return Err(ApiError::Bad("keep history for 1 to 3650 days".into()));
         }
     }
+    let kept = Kept {
+        days: [
+            ("raw_days", s.raw_days),
+            ("five_minute_days", s.five_minute_days),
+            ("listener_days", s.listener_days),
+        ],
+        passphrase: s.backup_passphrase.filter(|p| !p.is_empty()),
+    };
     let old = Config::load(&app.config_path)?;
     let mut new = old.clone();
     let d = s.database;
@@ -128,28 +144,50 @@ pub async fn put(State(app): State<App>, Json(s): Json<Settings>) -> ApiResult {
     }
     // Compare as saved text, so every field counts, also ones added later.
     let changed = |a: &Config, b: &Config| anyhow::Ok(a.to_text()? != b.to_text()?);
-    let restart = changed(&old, &new)?;
+    if s.web.remote && staff::default_password_in_use(&app.db).await? {
+        return Err(ApiError::Bad(format!(
+            "log in as {} and change the default password before opening the web interface to \
+             other computers",
+            staff::DEFAULT_USER
+        )));
+    }
     let moved = {
         let mut same_web = new.clone();
         same_web.web = old.web.clone();
         same_web.ssh_config = old.ssh_config.clone();
         changed(&old, &same_web)?
     };
+    // The web server follows the file by itself; the rest is read at start.
+    let restart = moved || old.ssh_config != new.ssh_config;
     if moved {
         // Creates the database and tables, so the restart will find them.
         let pool = db::setup(&new.database)
             .await
             .map_err(|e| ApiError::Bad(format!("the new database settings don't work: {e:#}")))?;
-        db::set_setting(&pool, "raw_days", s.raw_days).await?;
-        db::set_setting(&pool, "five_minute_days", s.five_minute_days).await?;
+        keep_in_database(&pool, &app, &kept).await?;
         pool.close().await;
     }
-    db::set_setting(&app.db, "raw_days", s.raw_days).await?;
-    db::set_setting(&app.db, "five_minute_days", s.five_minute_days).await?;
-    if restart {
+    keep_in_database(&app.db, &app, &kept).await?;
+    if changed(&old, &new)? {
         new.save(&app.config_path)?;
     }
     Ok(Json(json!({ "restart": restart })))
+}
+
+async fn keep_in_database(db: &sqlx::MySqlPool, app: &App, kept: &Kept) -> Result<(), ApiError> {
+    for (name, days) in kept.days {
+        db::set_setting(db, name, days).await?;
+    }
+    if let Some(passphrase) = &kept.passphrase {
+        backup::set_passphrase(db, &app.vault, passphrase).await.map_err(bad)?;
+    }
+    Ok(())
+}
+
+/// Settings that live in the database, not the file.
+struct Kept {
+    days: [(&'static str, i64); 3],
+    passphrase: Option<String>,
 }
 
 /// Keeps a hand-written address if it already fits the choice made.
@@ -166,29 +204,6 @@ pub struct Empty {}
 
 pub async fn restart(State(app): State<App>, Json(Empty {}): Json<Empty>) -> ApiResult {
     db::request_restart(&app.db).await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-pub async fn users(State(app): State<App>) -> ApiResult {
-    let names: Vec<String> = sqlx::query_scalar("SELECT username FROM web_users ORDER BY username")
-        .fetch_all(&app.db)
-        .await?;
-    Ok(Json(json!(names)))
-}
-
-#[derive(Deserialize)]
-pub struct User {
-    name: String,
-    password: String,
-}
-
-pub async fn set_user(State(app): State<App>, Json(u): Json<User>) -> ApiResult {
-    auth::set_user(&app.db, &u.name, &u.password).await.map_err(bad)?;
-    Ok(Json(json!({ "ok": true })))
-}
-
-pub async fn remove_user(State(app): State<App>, Path(name): Path<String>) -> ApiResult {
-    auth::remove_user(&app.db, &name).await.map_err(bad)?;
     Ok(Json(json!({ "ok": true })))
 }
 

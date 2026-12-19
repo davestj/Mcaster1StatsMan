@@ -9,6 +9,7 @@ use sqlx::{AssertSqlSafe, MySqlPool};
 /// How long detail is kept unless changed in the settings.
 pub const RAW_DAYS: i64 = 14;
 pub const FIVE_MINUTE_DAYS: i64 = 90;
+pub const LISTENER_DAYS: i64 = 365;
 
 pub const LEVELS: [i64; 3] = [300, 3600, 86400];
 
@@ -58,6 +59,7 @@ const FROM_FINER: [&str; 2] = [
 
 pub async fn run(db: &MySqlPool, now: DateTime<Utc>) -> Result<()> {
     let now = now.timestamp();
+    forget_listeners(db, now).await?;
     let mut finer: Option<i64> = None;
     let mut done_until = now - GRACE_S;
     for size in LEVELS {
@@ -83,6 +85,17 @@ pub async fn run(db: &MySqlPool, now: DateTime<Utc>) -> Result<()> {
         finer = Some(size);
     }
     prune(db, "web_sessions WHERE expires_at < FROM_UNIXTIME(?)", now).await
+}
+
+/// Deletes old listener sessions, and the log entries that name an address.
+/// People still connected stay, however long ago they came.
+async fn forget_listeners(db: &MySqlPool, now: i64) -> Result<()> {
+    let days = setting(db, "listener_days").await?.unwrap_or(LISTENER_DAYS).max(1);
+    let before = now - days * 86400;
+    let old = "listener_sessions WHERE connected_at < FROM_UNIXTIME(?)
+                 AND disconnected_at IS NOT NULL";
+    prune(db, old, before).await?;
+    prune(db, "events WHERE ts < FROM_UNIXTIME(?) AND kind = 'kicked'", before).await
 }
 
 /// Fills in every finished bucket of one size. Returns how far it got.

@@ -10,7 +10,10 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 use url::Url;
 
-const MAX_BODY: usize = 32 * 1024 * 1024;
+const MAX_BODY: usize = 8 * 1024 * 1024;
+/// Far above any real server; a hostile one must not fill the database.
+const MAX_MOUNTS: usize = 1000;
+const MAX_LISTENERS: usize = 50_000;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Status {
@@ -141,6 +144,7 @@ impl Client {
             }
             (ServerType::Steamcast, _) => other::steamcast(&get("/status.xml").await?, base_url)?,
         };
+        ensure!(status.mounts.len() <= MAX_MOUNTS, "server lists more than {MAX_MOUNTS} mounts");
         Ok((status, started.elapsed()))
     }
 
@@ -162,7 +166,10 @@ impl Client {
             Url::parse_with_params(&url, [("mount", mount)])?
         };
         let body = self.get(self.0.get(url).basic_auth(user, Some(password))).await?;
-        if shoutcast { other::shoutcast_listeners(&body) } else { parse_listeners(&body) }
+        let list =
+            if shoutcast { other::shoutcast_listeners(&body)? } else { parse_listeners(&body)? };
+        ensure!(list.len() <= MAX_LISTENERS, "server lists more than {MAX_LISTENERS} listeners");
+        Ok(list)
     }
 
     /// Disconnects one listener.
@@ -234,9 +241,17 @@ fn known(v: &Value, key: &str) -> Option<i64> {
     num(v, key).filter(|n| *n > 0)
 }
 
+/// Text from servers and listeners, without characters that could control a
+/// terminal, break a line or reverse the reading direction to mislead.
+pub fn clean(text: &str) -> String {
+    let odd =
+        |c: char| c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    text.chars().filter(|c| !odd(*c)).collect::<String>().trim().to_string()
+}
+
 fn text(v: &Value, key: &str) -> String {
     match v.get(key) {
-        Some(Value::String(s)) => s.trim().to_string(),
+        Some(Value::String(s)) => clean(s),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
@@ -356,9 +371,8 @@ pub fn parse_listeners(body: &str) -> Result<Vec<Listener>> {
                 n.children()
                     .find(|c| c.has_tag_name(name))
                     .and_then(|c| c.text())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string()
+                    .map(clean)
+                    .unwrap_or_default()
             };
             Some(Listener {
                 // Icecast2 only has the ID element.
@@ -426,6 +440,14 @@ mod tests {
         assert_eq!(l[0].ip.to_string(), "::ffff:192.0.2.7");
         assert_eq!((l[0].user_agent.as_str(), l[0].connected_s), ("VLC & co", 61));
         assert_eq!(l[1].ip.to_string(), "2001:db8::1");
+    }
+
+    #[test]
+    fn text_cannot_control_a_terminal() {
+        let s = parse_status(
+            r#"{"mcaster1stats":{"source":[{"mount":"/a","title":"\u001b[2JHi\r\nthere\u202e ü"}]}}"#,
+        );
+        assert_eq!(s.unwrap().mounts[0].title, "[2JHithere ü");
     }
 
     #[test]

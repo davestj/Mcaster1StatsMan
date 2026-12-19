@@ -13,16 +13,24 @@ argon2 = "0.6.0"
 axum = "0.8.9"
 axum-server = { version = "0.9.2", features = ["tls-rustls"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+data-encoding = "2.11.1"
 getrandom = "0.4.4"
+hmac = "0.13.0"
+pin-project-lite = "0.2.19"
+qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rlimit = "0.12.0"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha1 = "0.11.0"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["mysql", "chrono"] }
 statsman-core = { path = "../statsman-core" }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util", "net"] }
 tracing = "0.1.45"
+url = "2.5.9"
+webauthn-rs = { version = "0.6.3", default-features = false }
 
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }

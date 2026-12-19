@@ -223,6 +223,7 @@ impl Enforcer {
         let shoutcast = server.server_type == ServerType::Shoutcast2;
         if !shoutcast {
             let target = server.ban_file.as_deref().context("no ban file set")?;
+            crate::publish::check_ban_file(target)?;
             let existing = self.publisher.fetch_text(target).await?;
             let text = merge(&existing.unwrap_or_default(), wanted, server.server_type);
             self.publisher.send_text(target, &text).await?;

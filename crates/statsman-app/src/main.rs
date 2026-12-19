@@ -7,7 +7,9 @@ mod backend;
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode, header};
 use backend::{Backend, Display, Site, Summary};
-use statsman_core::{config::Config, db};
+use statsman_core::config::{Config, write_private_new};
+use statsman_core::db;
+use statsman_web::webserver;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -25,6 +27,8 @@ struct Tray {
     icon: TrayIcon<Wry>,
     status: MenuItem<Wry>,
     toggle: MenuItem<Wry>,
+    web: MenuItem<Wry>,
+    web_open: MenuItem<Wry>,
 }
 
 impl Display for Tray {
@@ -33,6 +37,10 @@ impl Display for Tray {
         let toggle = if s.collecting { "Stop collecting" } else { "Start collecting" };
         let _ = self.status.set_text(&text);
         let _ = self.toggle.set_text(toggle);
+        let on = s.web == "on";
+        let web = if on { "Stop web interface" } else { "Start web interface" };
+        let _ = self.web.set_text(web);
+        let _ = self.web_open.set_enabled(on);
         let _ = self.icon.set_tooltip(Some(format!("StatsMan: {text}")));
         let _ = self.icon.set_title(Some(s.listeners.to_string()));
     }
@@ -93,6 +101,46 @@ async fn answer(site: Site, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     response
 }
 
+/// Starts or stops the web interface, or opens it in the browser.
+fn web_menu(backend: &Backend, open_page: bool) {
+    let Some(app) = backend.app.lock().unwrap().clone() else { return };
+    tauri::async_runtime::spawn(async move {
+        let result = async {
+            let now = webserver::look(&app.db, &app.config_path).await?;
+            if open_page {
+                return open_in_browser(&now.url);
+            }
+            webserver::switch(&app.config_path, now.state != "on")
+        };
+        if let Err(e) = result.await {
+            tracing::warn!("web interface: {e:#}");
+        }
+    });
+}
+
+fn is_ours(url: &tauri::Url) -> bool {
+    let ours = page_url("/");
+    url.scheme() == ours.scheme() && url.host_str() == ours.host_str()
+}
+
+/// The app's windows can use StatsMan without a login, so no other page may
+/// ever be loaded into them. Web links open in the browser instead.
+fn stay_inside(url: &tauri::Url) -> bool {
+    if is_ours(url) {
+        return true;
+    }
+    if matches!(url.scheme(), "http" | "https")
+        && let Err(e) = open_in_browser(url.as_str())
+    {
+        tracing::warn!("cannot open the browser: {e:#}");
+    }
+    false
+}
+
+fn open_in_browser(url: &str) -> anyhow::Result<()> {
+    Ok(open::that_detached(url)?)
+}
+
 fn toggle_collecting(backend: &Backend) {
     let Some(app) = backend.app.lock().unwrap().clone() else { return };
     tauri::async_runtime::spawn(async move {
@@ -110,9 +158,11 @@ fn open_log(path: &std::path::Path) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "info,sqlx=warn".into());
     let log = tracing_subscriber::fmt().with_env_filter(filter);
-    match std::fs::create_dir_all(path.parent().unwrap_or(path))
-        .and_then(|()| std::fs::File::create(path))
-    {
+    // Start afresh, readable only by this account.
+    let _ = std::fs::remove_file(path);
+    let file = write_private_new(path, b"")
+        .and_then(|()| Ok(std::fs::OpenOptions::new().append(true).open(path)?));
+    match file {
         Ok(file) => log.with_ansi(false).with_writer(std::sync::Mutex::new(file)).init(),
         Err(_) => log.with_writer(std::io::stderr).init(),
     }
@@ -147,7 +197,13 @@ fn main() {
                 .title("Mcaster1StatsMan")
                 .inner_size(1280.0, 860.0)
                 .min_inner_size(420.0, 400.0)
+                .on_navigation(stay_inside)
                 .on_new_window(move |url, _| {
+                    // Web addresses belong in the browser.
+                    if !is_ours(&url) {
+                        stay_inside(&url);
+                        return NewWindowResponse::Deny;
+                    }
                     // Page previews open in a second window.
                     let label = "preview";
                     if let Some(old) = opener.get_webview_window(label) {
@@ -156,6 +212,7 @@ fn main() {
                     } else if let Err(e) =
                         WebviewWindowBuilder::new(&opener, label, WebviewUrl::CustomProtocol(url))
                             .title("Preview")
+                            .on_navigation(stay_inside)
                             .inner_size(1000.0, 760.0)
                             .build()
                     {
@@ -167,6 +224,9 @@ fn main() {
 
             let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Stop collecting", true, None::<&str>)?;
+            let web = MenuItem::with_id(app, "web", "Start web interface", true, None::<&str>)?;
+            let web_open =
+                MenuItem::with_id(app, "web_open", "Open web page", false, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
@@ -174,6 +234,9 @@ fn main() {
                     &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(app, "open", "Open StatsMan", true, None::<&str>)?,
                     &toggle,
+                    &PredefinedMenuItem::separator(app)?,
+                    &web_open,
+                    &web,
                     &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(app, "quit", "Quit StatsMan", true, None::<&str>)?,
                 ],
@@ -187,11 +250,13 @@ fn main() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => show_window(app),
                     "toggle" => toggle_collecting(&menu_backend),
+                    "web" => web_menu(&menu_backend, false),
+                    "web_open" => web_menu(&menu_backend, true),
                     "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
-            let tray = Tray { app: handle, icon, status, toggle };
+            let tray = Tray { app: handle, icon, status, toggle, web, web_open };
             let work = tauri::async_runtime::spawn(backend.run(config, tray, quitting));
             app.manage(std::sync::Mutex::new(Some(work)));
             Ok(())

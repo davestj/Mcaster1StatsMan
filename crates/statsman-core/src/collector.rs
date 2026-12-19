@@ -17,6 +17,8 @@ use tracing::{debug, info, warn};
 
 /// How often to look for Start/Stop and server list changes.
 const RELOAD: Duration = Duration::from_secs(2);
+/// Different mounts remembered for one server.
+const MAX_KNOWN_MOUNTS: usize = 5000;
 const MAINTENANCE: Duration = Duration::from_secs(60);
 /// Limit for fetching all listener lists of one server.
 const AUDIENCE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -478,6 +480,10 @@ async fn save_mounts(
     let mut rows: Vec<(u32, &Mount, Option<Mount>)> = Vec::new();
     let mut latest: Vec<(u32, &Mount)> = Vec::new();
     for m in &status.mounts {
+        // Names that change on every poll would fill the database in time.
+        if state.mounts.len() >= MAX_KNOWN_MOUNTS && !state.mounts.contains_key(&m.info.mount) {
+            continue;
+        }
         let ms = state.mounts.entry(m.info.mount.clone()).or_default();
         if ms.info.as_ref() != Some(&m.info) || ms.live != m.live {
             ms.id = upsert_mount(tx, server_id, &m.info, m.live).await?;

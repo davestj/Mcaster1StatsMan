@@ -305,3 +305,40 @@ async fn summaries_match_raw_data_and_old_detail_is_deleted() {
     maintenance::run(&pool, at("2026-06-01T00:00:00Z")).await.unwrap();
     assert_eq!(one::<i64>(&pool, count).await, 72 + 3, "hourly and daily are kept");
 }
+
+#[tokio::test]
+async fn old_listener_addresses_are_forgotten() {
+    use chrono::{DateTime, Utc};
+    use statsman_core::maintenance;
+    let Some(pool) = fresh_db("forget").await else { return };
+    let vault = vault("forget");
+    db::add_server(&pool, &vault, server("s", "https://x", 30, None)).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO mounts (server_id, mount, icy2) VALUES (1, '/a', '{}');
+         INSERT INTO listener_sessions
+           (mount_id, client_id, ip, connected_at, last_seen, disconnected_at) VALUES
+           (1, 1, '::ffff:192.0.2.1', '2025-01-01', '2025-01-01', '2025-01-01'),
+           (1, 2, '::ffff:192.0.2.2', '2025-01-01', '2026-06-01', NULL),
+           (1, 3, '::ffff:192.0.2.3', '2025-09-01', '2025-09-01', '2025-09-01');
+         INSERT INTO events (server_id, ts, kind, message) VALUES
+           (1, '2025-01-01', 'kicked', '192.0.2.1 from /a'), (1, '2025-01-01', 'down', 'x'),
+           (1, '2025-09-01', 'kicked', '192.0.2.3 from /a');
+         INSERT INTO ip_rules (kind, address, created_at) VALUES ('ban', '192.0.2.1', '2025-01-01');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let now: DateTime<Utc> = "2026-06-01T00:00:00Z".parse().unwrap();
+    let left = "SELECT GROUP_CONCAT(client_id ORDER BY client_id) FROM listener_sessions";
+    maintenance::run(&pool, now).await.unwrap();
+    assert_eq!(
+        one::<String>(&pool, left).await,
+        "2,3",
+        "a year by default, and never who is online"
+    );
+    assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM events").await, 2);
+    assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM ip_rules").await, 1, "bans stay");
+    db::set_setting(&pool, "listener_days", 30).await.unwrap();
+    maintenance::run(&pool, now).await.unwrap();
+    assert_eq!(one::<String>(&pool, left).await, "2");
+}

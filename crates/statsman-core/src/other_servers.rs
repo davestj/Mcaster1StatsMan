@@ -2,7 +2,7 @@
 //! names so the rest of StatsMan treats every server alike. Original fields
 //! are kept next to the translated ones.
 
-use crate::dnas::{Listener, Status, status_from};
+use crate::dnas::{Listener, Status, clean, status_from};
 use anyhow::{Context, Result, ensure};
 use roxmltree::{Document, Node};
 use serde_json::{Map, Value, json};
@@ -133,8 +133,7 @@ pub fn shoutcast_listeners(body: &str) -> Result<Vec<Listener>> {
         .descendants()
         .filter(|n| n.has_tag_name("LISTENER"))
         .filter_map(|n| {
-            let field =
-                |name| child(n, name).and_then(|c| c.text()).unwrap_or("").trim().to_string();
+            let field = |name| child(n, name).and_then(|c| c.text()).map(clean).unwrap_or_default();
             let host = field("HOSTNAME");
             let ip = match host.parse::<IpAddr>() {
                 Ok(IpAddr::V4(v4)) => v4.to_ipv6_mapped(),

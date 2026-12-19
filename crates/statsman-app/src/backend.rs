@@ -9,6 +9,7 @@ use statsman_core::db::{self, ServerStatus};
 use statsman_core::publish::Publisher;
 use statsman_web::App;
 use statsman_web::engine::{self, End};
+use statsman_web::webserver;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +32,9 @@ pub struct Summary {
     pub listeners: i64,
     pub up: usize,
     pub servers: usize,
+    /// "on", "off" or "error: why".
+    pub web: String,
+    pub url: String,
 }
 
 pub trait Display: Clone + Send + 'static {
@@ -54,7 +58,7 @@ impl Backend {
     }
 
     pub async fn run(self, config: PathBuf, display: impl Display, quit: watch::Receiver<bool>) {
-        let (app, settings) = loop {
+        let app = loop {
             match open(&config).await {
                 Ok(ready) => break ready,
                 Err(e) => {
@@ -69,37 +73,40 @@ impl Backend {
         *self.site.lock().unwrap() = Site::Ready(statsman_web::local_router(app.clone()));
         // Watching ends when collecting does, which is when the app quits.
         tokio::select! {
-            () = collect(app.clone(), settings, quit) => {}
+            () = collect(app.clone(), quit) => {}
             () = follow(app, display) => {}
         }
     }
 }
 
-async fn open(path: &Path) -> Result<(App, Config)> {
+async fn open(path: &Path) -> Result<App> {
     if !path.exists() {
         Config::default().create(path)?;
     }
     let config = Config::load(path)?;
     let db = db::setup(&config.database).await?;
+    let vault = Vault::open(&path.with_extension("key"))?;
     let updates = watch::Sender::default();
     let app = App {
         db: db.clone(),
-        vault: Vault::open(&path.with_extension("key"))?,
+        vault: vault.clone(),
         publisher: Publisher {
             db,
-            config: config.clone(),
+            config,
+            vault,
             data_dir: path.parent().context("settings file has no folder")?.to_path_buf(),
             updates: updates.clone(),
         },
         updates,
         config_path: path.to_path_buf(),
         logins: Default::default(),
+        pending: Default::default(),
     };
-    Ok((app, config))
+    Ok(app)
 }
 
 /// Collects whenever no background service is doing it already.
-async fn collect(app: App, config: Config, quit: watch::Receiver<bool>) {
+async fn collect(app: App, quit: watch::Receiver<bool>) {
     let mut said = false;
     while !*quit.borrow() {
         match Lock::try_acquire(&app.db).await {
@@ -110,7 +117,7 @@ async fn collect(app: App, config: Config, quit: watch::Receiver<bool>) {
                 let stop = async move {
                     let _ = quit.wait_for(|q| *q).await;
                 };
-                match engine::run(app.clone(), &config.web, lock, stop).await {
+                match engine::run(app.clone(), lock, stop).await {
                     // follow() is about to restart the whole app.
                     Ok(End::Restart) => {
                         let mut quit = quit_again;
@@ -183,8 +190,11 @@ async fn look(
     }
     let statuses = db::server_statuses(&app.db).await?;
     let collecting = db::collector_running(&app.db).await?;
-    let state = format!("{newest} {collecting} {statuses:?}");
-    Ok((summarize(collecting, &statuses), state))
+    let web = webserver::look(&app.db, &app.config_path).await?;
+    let state = format!("{newest} {collecting} {} {} {statuses:?}", web.state, web.url);
+    let mut summary = summarize(collecting, &statuses);
+    (summary.web, summary.url) = (web.state, web.url);
+    Ok((summary, state))
 }
 
 fn summarize(collecting: bool, statuses: &[ServerStatus]) -> Summary {
@@ -195,6 +205,7 @@ fn summarize(collecting: bool, statuses: &[ServerStatus]) -> Summary {
         listeners: up().filter_map(|s| s.listeners).sum(),
         up: up().count(),
         servers: enabled().count(),
+        ..Default::default()
     }
 }
 

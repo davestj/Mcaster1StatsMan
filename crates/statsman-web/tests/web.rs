@@ -6,7 +6,8 @@ use statsman_core::config::{Config, Database, Web};
 use statsman_core::crypto::Vault;
 use statsman_core::db;
 use statsman_core::publish::{self, NewUpload, Publisher};
-use statsman_web::{App, auth, serve};
+use statsman_web::staff::{self, NewPerson};
+use statsman_web::{App, webserver};
 use std::time::Duration;
 
 struct Site {
@@ -15,8 +16,24 @@ struct Site {
     http: Client,
 }
 
+async fn person(db: &sqlx::MySqlPool, username: &str, role: &str, password: &str) {
+    let email = format!("{username}@example.com");
+    let new = NewPerson { username, email: Some(&email), role, password, temporary: false };
+    staff::create(db, new).await.unwrap();
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.app.config_path.parent().unwrap());
+    }
+}
+
 impl Site {
     async fn start(name: &str) -> Option<Self> {
+        Self::start_with(name, true).await
+    }
+
+    async fn start_with(name: &str, dave: bool) -> Option<Self> {
         let Ok(socket) = std::env::var("STATSMAN_TEST_SOCKET") else {
             eprintln!("SKIPPED: STATSMAN_TEST_SOCKET is not set");
             return None;
@@ -25,44 +42,57 @@ impl Site {
         let id = format!("{name}_{}", std::process::id());
         let dir = std::env::temp_dir().join(format!("statsman_web_{id}"));
         std::fs::create_dir_all(&dir).unwrap();
-        let config = Database {
-            socket: Some(socket.into()),
-            name: format!("statsman_test_{id}"),
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let config = Config {
+            database: Database {
+                socket: Some(socket.into()),
+                name: format!("statsman_test_{id}"),
+                ..Default::default()
+            },
+            web: Web { listen: port, ..Default::default() },
             ..Default::default()
         };
-        let db = db::setup(&config).await.unwrap();
+        let config_path = dir.join("s.toml");
+        config.create(&config_path).unwrap();
+        let db = db::setup(&config.database).await.unwrap();
+        if dave {
+            person(&db, "dave", "admin", "correct horse").await;
+        }
+        let vault = Vault::open(&dir.join("k.key")).unwrap();
         let app = App {
+            vault: vault.clone(),
             publisher: Publisher {
                 db: db.clone(),
-                config: Config { database: config, ..Default::default() },
+                config,
+                vault,
                 data_dir: dir.clone(),
                 updates: Default::default(),
             },
             db,
-            vault: Vault::open(&dir.join("k.key")).unwrap(),
-            config_path: dir.join("s.toml"),
             updates: Default::default(),
+            config_path,
             logins: Default::default(),
+            pending: Default::default(),
         };
-        auth::set_user(&app.db, "dave", "correct horse").await.unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let web = Web { listen: port, ..Default::default() };
-        let served = app.clone();
-        let folder = dir.clone();
-        tokio::spawn(async move { serve(&web, &folder, served, std::future::pending()).await });
-        // Trusts exactly the certificate the server made for itself.
-        let cert = loop {
+        tokio::spawn(webserver::run(app.clone(), std::future::pending()));
+        while tokio::net::TcpStream::connect(port).await.is_err() {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            if tokio::net::TcpStream::connect(port).await.is_ok() {
-                break std::fs::read(dir.join("web-cert.pem")).unwrap();
-            }
-        };
-        std::fs::remove_dir_all(&dir).unwrap();
+        }
+        // Trusts exactly the certificate the server made for itself.
+        let cert = std::fs::read(dir.join("web-cert.pem")).unwrap();
         let http = Client::builder()
             .tls_certs_only([reqwest::Certificate::from_pem(&cert).unwrap()])
             .build()
             .unwrap();
         Some(Self { app, url: format!("https://localhost:{}", port.port()), http })
+    }
+
+    async fn login_as(&self, body: Value) -> (StatusCode, Option<String>, Value) {
+        let url = format!("{}/api/login", self.url);
+        let response = self.http.post(url).json(&body).send().await.unwrap();
+        let cookie = response.headers().get(header::SET_COOKIE);
+        let cookie = cookie.map(|c| c.to_str().unwrap().split(';').next().unwrap().to_string());
+        (response.status(), cookie, response.json().await.unwrap_or(Value::Null))
     }
 
     async fn login(&self, password: &str) -> reqwest::Response {
@@ -133,9 +163,22 @@ async fn nothing_works_without_login() {
             (Method::GET, "/settings"),
             (Method::PUT, "/settings"),
             (Method::POST, "/restart"),
-            (Method::GET, "/users"),
-            (Method::POST, "/users"),
-            (Method::DELETE, "/users/dave"),
+            (Method::GET, "/web"),
+            (Method::POST, "/web"),
+            (Method::GET, "/staff"),
+            (Method::POST, "/staff"),
+            (Method::PATCH, "/staff/1"),
+            (Method::DELETE, "/staff/1"),
+            (Method::POST, "/staff/1/reset"),
+            (Method::GET, "/account"),
+            (Method::POST, "/account/password"),
+            (Method::POST, "/account/passwordless"),
+            (Method::POST, "/account/totp/start"),
+            (Method::POST, "/account/totp/finish"),
+            (Method::DELETE, "/account/totp"),
+            (Method::POST, "/account/passkeys/start"),
+            (Method::POST, "/account/passkeys/finish"),
+            (Method::DELETE, "/account/passkeys/1"),
             (Method::GET, "/templates"),
             (Method::GET, "/rules"),
             (Method::POST, "/rules"),
@@ -162,7 +205,7 @@ async fn nothing_works_without_login() {
     site.call(&cookie, Method::POST, "/logout", Some(json!({}))).await;
     assert_eq!(site.call(&cookie, Method::GET, "/me", None).await.0, StatusCode::UNAUTHORIZED);
     let cookie = site.cookie().await;
-    auth::set_user(&site.app.db, "dave", "correct horse").await.unwrap();
+    staff::reset_login(&site.app.db, 1, "correct horse", false).await.unwrap();
     assert_eq!(site.call(&cookie, Method::GET, "/me", None).await.0, StatusCode::UNAUTHORIZED);
     let cookie = site.cookie().await;
     sqlx::query("UPDATE web_sessions SET expires_at = UTC_TIMESTAMP()")
@@ -170,7 +213,6 @@ async fn nothing_works_without_login() {
         .await
         .unwrap();
     assert_eq!(site.call(&cookie, Method::GET, "/me", None).await.0, StatusCode::UNAUTHORIZED);
-    assert!(auth::set_user(&site.app.db, "eve", "short").await.is_err());
 
     // Guessing gets locked out, even with the right password afterwards.
     for _ in 0..5 {
@@ -315,6 +357,17 @@ async fn logged_in_api() {
     assert_eq!(site.get(&cookie, "/uploads").await[0]["target"], json!("web1:/x/index.html"));
     let backup = json!({ "name": "nightly", "template": null, "server_id": null, "method": "scp",
                          "target": "web1:/backups", "interval_s": 86400 });
+    assert_eq!(post("/uploads", backup.clone()).await.0, StatusCode::BAD_REQUEST, "no passphrase");
+    let mut settings = site.get(&cookie, "/settings").await["settings"].clone();
+    assert_eq!(settings["has_backup_passphrase"], json!(false));
+    settings["backup_passphrase"] = json!("a long passphrase");
+    settings["listener_days"] = json!(30);
+    let saved = site.call(&cookie, Method::PUT, "/settings", Some(settings)).await;
+    assert_eq!(saved.0, StatusCode::OK, "{}", saved.1);
+    let settings = site.get(&cookie, "/settings").await;
+    assert_eq!(settings["settings"]["has_backup_passphrase"], json!(true));
+    assert_eq!(settings["settings"]["listener_days"], json!(30));
+    assert!(!settings.to_string().contains("long passphrase"));
     assert_eq!(post("/uploads", backup).await.0, StatusCode::OK);
     let wrong = json!({ "name": "x", "template": null, "server_id": null, "method": "ftp",
                         "target": "web1:/b", "interval_s": 86400 });
@@ -363,10 +416,9 @@ async fn settings_users_and_deleting() {
 
     // Settings are read from and written to the file.
     let file = site.app.config_path.clone();
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let mut config = site.app.publisher.config.clone();
     config.database.password = "db-secret".into();
-    config.create(&file).unwrap();
+    config.save(&file).unwrap();
     let before = site.get(&cookie, "/settings").await;
     assert!(!before.to_string().contains("db-secret"));
     assert_eq!(before["settings"]["database"]["has_password"], json!(true));
@@ -377,13 +429,13 @@ async fn settings_users_and_deleting() {
     assert_eq!(db::setting(&site.app.db, "raw_days").await.unwrap(), Some(30));
 
     s["web"]["remote"] = json!(true);
-    s["web"]["names"] = json!(["stats.example.com", " "]);
     s["ssh_config"] = json!("/x/ssh");
     let (status, body) = call(Method::PUT, "/settings", Some(s.clone())).await;
-    assert_eq!((status, &body["restart"]), (StatusCode::OK, &json!(true)), "{body}");
+    assert_eq!((status, &body["restart"]), (StatusCode::OK, &json!(true)), "{body}"); // ssh_config
     let saved = Config::load(&file).unwrap();
     assert!(saved.web.listen.ip().is_unspecified());
-    assert_eq!(saved.web.names, ["stats.example.com"]);
+    // The web server moves to the new address by itself.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
     assert_eq!(saved.database.password, "db-secret", "unchanged when not sent");
     #[cfg(unix)]
     {
@@ -426,14 +478,6 @@ async fn settings_users_and_deleting() {
     assert_eq!(call(Method::POST, "/restart", Some(json!({}))).await.0, StatusCode::OK);
     assert_eq!(db::restart_count(&site.app.db).await.unwrap(), count + 1);
 
-    // Web logins.
-    let eve = |password| Some(json!({ "name": "eve", "password": password }));
-    assert_eq!(call(Method::POST, "/users", eve("short")).await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(call(Method::POST, "/users", eve("long enough")).await.0, StatusCode::OK);
-    assert_eq!(site.get(&cookie, "/users").await, json!(["dave", "eve"]));
-    assert_eq!(call(Method::DELETE, "/users/eve", None).await.0, StatusCode::OK);
-    assert_eq!(call(Method::DELETE, "/users/eve", None).await.0, StatusCode::BAD_REQUEST);
-
     // Deleting one server removes all of its data and nothing of the other.
     for name in ["gone", "kept"] {
         let body = json!({ "name": name, "url": format!("{name}.example.com"), "interval_s": 30 });
@@ -467,5 +511,395 @@ async fn settings_users_and_deleting() {
             sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&site.app.db).await.unwrap();
         assert_eq!(n, left, "{table}");
     }
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn first_login_must_replace_the_default_password() {
+    let Some(site) = Site::start_with("first", false).await else { return };
+    let admin = |password| json!({ "username": "admin", "password": password });
+    let (status, cookie, _) = site.login_as(admin("changeme")).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.unwrap();
+    assert_eq!(site.get(&cookie, "/me").await["must_change"], json!(true));
+    for (method, path) in [
+        (Method::GET, "/overview"),
+        (Method::GET, "/listeners"),
+        (Method::GET, "/staff"),
+        (Method::POST, "/rules"),
+        (Method::POST, "/account/passkeys/start"),
+        (Method::POST, "/account/totp/start"),
+    ] {
+        let status = site.call(&cookie, method, path, Some(json!({}))).await.0;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // Nobody can open the page to the network before that is done.
+    person(&site.app.db, "dave", "admin", "correct horse").await;
+    let dave = site.cookie().await;
+    let mut settings = site.get(&dave, "/settings").await["settings"].clone();
+    settings["web"]["remote"] = json!(true);
+    let (status, body) = site.call(&dave, Method::PUT, "/settings", Some(settings)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("default password"), "{body}");
+
+    let change = |body| site.call(&cookie, Method::POST, "/account/password", Some(body));
+    for wrong in [
+        json!({ "password": "long enough" }), // no email
+        json!({ "password": "long enough", "email": "nonsense" }),
+        json!({ "password": "long enough", "email": "dave@example.com" }), // taken
+        json!({ "password": "changeme", "email": "a@example.com" }),
+    ] {
+        assert_eq!(change(wrong.clone()).await.0, StatusCode::BAD_REQUEST, "{wrong}");
+    }
+    let good = json!({ "password": "long enough", "email": "a@example.com" });
+    assert_eq!(change(good).await.0, StatusCode::OK);
+    assert_eq!(site.call(&cookie, Method::GET, "/me", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(site.login_as(admin("changeme")).await.0, StatusCode::UNAUTHORIZED);
+    let by_email = json!({ "username": "a@example.com", "password": "long enough" });
+    let (_, cookie, _) = site.login_as(by_email).await;
+    let cookie = cookie.unwrap();
+    site.get(&cookie, "/overview").await;
+    assert_eq!(site.get(&cookie, "/web").await["default_password"], json!(false));
+
+    // A normal change needs the current password.
+    let change = |body| site.call(&cookie, Method::POST, "/account/password", Some(body));
+    let wrong = json!({ "current": "guess", "password": "another one" });
+    assert_eq!(change(wrong).await.0, StatusCode::BAD_REQUEST);
+    let right = json!({ "current": "long enough", "password": "another one" });
+    assert_eq!(change(right).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn staff_and_roles() {
+    let Some(site) = Site::start("staff").await else { return };
+    let dave = site.cookie().await;
+    let admin = |method, path: &'static str, body| site.call(&dave, method, path, body);
+    let new = |name: &str, email: &str, role: &str, password: &str| {
+        Some(json!({ "username": name, "email": email, "role": role, "password": password }))
+    };
+    for wrong in [
+        new("eve", "", "staff", "temporary 1"),
+        new("eve", "eve@example.com", "boss", "temporary 1"),
+        new("eve", "eve@example.com", "staff", "short"),
+        new("e@e.com", "eve@example.com", "staff", "temporary 1"),
+        new("dave", "eve@example.com", "staff", "temporary 1"),
+        new("eve", "dave@example.com", "staff", "temporary 1"),
+    ] {
+        assert_eq!(
+            admin(Method::POST, "/staff", wrong.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{wrong:?}"
+        );
+    }
+    let eve = new("eve", "eve@example.com", "staff", "temporary 1");
+    assert_eq!(admin(Method::POST, "/staff", eve).await.0, StatusCode::OK);
+    let login = |password: &str| json!({ "username": "eve", "password": password });
+    let (_, cookie, _) = site.login_as(login("temporary 1")).await;
+    let cookie = cookie.unwrap();
+    assert_eq!(site.call(&cookie, Method::GET, "/overview", None).await.0, StatusCode::FORBIDDEN);
+    let own = Some(json!({ "password": "eves own password" }));
+    assert_eq!(site.call(&cookie, Method::POST, "/account/password", own).await.0, StatusCode::OK);
+    let (_, cookie, _) = site.login_as(login("eves own password")).await;
+    let eve = cookie.unwrap();
+
+    let id = staff::find(&site.app.db, "eve").await.unwrap().id;
+    let (path, reset_path) = (format!("/staff/{id}"), format!("/staff/{id}/reset"));
+    let on_eve = |method, body| site.call(&dave, method, &path, body);
+
+    // Staff see the stats and manage bans, and nothing else.
+    for path in ["/overview", "/listeners", "/events", "/uploads", "/rules", "/report"] {
+        site.get(&eve, path).await;
+    }
+    let ban = Some(json!({ "kind": "ban", "address": "192.0.2.7", "server_id": null }));
+    assert_eq!(site.call(&eve, Method::POST, "/rules", ban).await.0, StatusCode::OK);
+    for (method, path) in [
+        (Method::GET, "/settings"),
+        (Method::GET, "/staff"),
+        (Method::PATCH, "/staff/2"),
+        (Method::POST, "/web"),
+        (Method::POST, "/collector"),
+        (Method::POST, "/servers"),
+        (Method::POST, "/uploads"),
+        (Method::POST, "/restart"),
+    ] {
+        let body = Some(json!({ "role": "admin", "running": false }));
+        assert_eq!(site.call(&eve, method, path, body).await.0, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // There is always an administrator, and nobody can delete themselves.
+    for (method, body) in [
+        (Method::DELETE, None),
+        (Method::PATCH, Some(json!({ "role": "staff" }))),
+        (Method::PATCH, Some(json!({ "active": false }))),
+    ] {
+        assert_eq!(admin(method, "/staff/1", body).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert!(staff::delete(&site.app.db, 1).await.is_err());
+    let people = site.get(&dave, "/staff").await;
+    assert_eq!((&people[0]["role"], &people[0]["active"]), (&json!("admin"), &json!(true)));
+    assert!(!people.to_string().contains("argon2"));
+
+    // Disabling works at once; a reset brings back a temporary password.
+    assert_eq!(on_eve(Method::PATCH, Some(json!({ "active": false }))).await.0, StatusCode::OK);
+    assert_eq!(site.call(&eve, Method::GET, "/me", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(site.login_as(login("eves own password")).await.0, StatusCode::UNAUTHORIZED);
+    on_eve(Method::PATCH, Some(json!({ "active": true }))).await;
+    let reset = Some(json!({ "password": "temporary 2" }));
+    assert_eq!(site.call(&dave, Method::POST, &reset_path, reset).await.0, StatusCode::OK);
+    let (_, cookie, _) = site.login_as(login("temporary 2")).await;
+    assert_eq!(site.get(&cookie.unwrap(), "/me").await["must_change"], json!(true));
+    assert_eq!(on_eve(Method::DELETE, None).await.0, StatusCode::OK);
+}
+
+/// What an authenticator app would show.
+fn app_code(secret: &str, at: i64) -> String {
+    use hmac::{KeyInit, Mac};
+    let key = data_encoding::BASE32_NOPAD.decode(secret.as_bytes()).unwrap();
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(&key).unwrap();
+    mac.update(&(at / 30).to_be_bytes());
+    let h = mac.finalize().into_bytes();
+    let i = usize::from(h[19] & 15);
+    let n = u32::from_be_bytes(h[i..i + 4].try_into().unwrap()) & 0x7fff_ffff;
+    format!("{:06}", n % 1_000_000)
+}
+
+#[tokio::test]
+async fn authenticator_codes_and_passkey_rules() {
+    let Some(site) = Site::start("mfa").await else { return };
+    let cookie = site.cookie().await;
+    let post = |path: &'static str, body| site.call(&cookie, Method::POST, path, Some(body));
+    let start = post("/account/totp/start", json!({})).await.1;
+    let secret = start["secret"].as_str().unwrap().to_string();
+    assert!(start["qr"].as_str().unwrap().contains("<svg"));
+    let now = chrono::Utc::now().timestamp();
+    let wrong = format!("{:06}", (app_code(&secret, now).parse::<u32>().unwrap() + 1) % 1_000_000);
+    let again = post("/account/totp/finish", json!({ "id": start["id"], "code": wrong })).await.1;
+    assert_eq!(again["ok"], json!(false));
+    let code = app_code(&secret, now);
+    let done = post("/account/totp/finish", json!({ "id": again["id"], "code": code })).await.1;
+    assert_eq!(done["ok"], json!(true), "{done}");
+    let stored: Vec<u8> = sqlx::query_scalar("SELECT totp_secret_enc FROM web_users")
+        .fetch_one(&site.app.db)
+        .await
+        .unwrap();
+    assert!(!stored.windows(8).any(|w| w == &secret.as_bytes()[..8]), "stored encrypted");
+
+    // Now the password alone is not enough, and each code works once.
+    let login = |code: Option<&str>| json!({ "username": "dave", "password": "correct horse", "code": code });
+    let (status, none, body) = site.login_as(login(None)).await;
+    assert_eq!((status, none, &body["need_code"]), (StatusCode::OK, None, &json!(true)));
+    assert_eq!(site.login_as(login(Some(&code))).await.0, StatusCode::UNAUTHORIZED, "used");
+    assert_eq!(site.login_as(login(Some("000000"))).await.1, None);
+    let next = app_code(&secret, now + 30);
+    let (status, with_code, _) = site.login_as(login(Some(&next))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(with_code.is_some());
+    assert_eq!(site.login_as(login(Some(&next))).await.0, StatusCode::UNAUTHORIZED, "replayed");
+
+    // Passkeys: only on a known host name, and never locking oneself out.
+    let refused = post("/account/passwordless", json!({ "on": true })).await;
+    assert_eq!(refused.0, StatusCode::BAD_REQUEST, "no passkey yet");
+    let options = post("/account/passkeys/start", json!({})).await.1;
+    let key = &options["options"]["publicKey"];
+    assert_eq!(key["rp"]["id"], json!("localhost"));
+    assert_eq!(key["authenticatorSelection"]["userVerification"], json!("required"));
+    let by_ip = site
+        .http
+        .post(format!("{}/api/account/passkeys/start", site.url))
+        .header(header::HOST, "evil.example.com")
+        .header(header::COOKIE, &cookie)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(by_ip.status(), StatusCode::BAD_REQUEST);
+    // Someone without a passkey and someone who doesn't exist look the same.
+    let begin = |name: &str| {
+        site.call("", Method::POST, "/passkey/start", Some(json!({ "username": name })))
+    };
+    let shape = |(status, v): (StatusCode, Value)| {
+        let key = &v["options"]["publicKey"];
+        let mut names: Vec<String> = key.as_object().unwrap().keys().cloned().collect();
+        names.sort();
+        let allowed =
+            key["allowCredentials"][0].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        (status, names, allowed, key["timeout"].clone(), v["id"].as_str().unwrap().len())
+    };
+    let nobody = begin("nobody").await;
+    let credential = nobody.1["options"]["publicKey"]["allowCredentials"].clone();
+    assert_eq!(begin("nobody").await.1["options"]["publicKey"]["allowCredentials"], credential);
+    assert_eq!(shape(begin("dave").await), shape(nobody));
+
+    // Passwordless: the right password and code are refused too.
+    sqlx::raw_sql(
+        "INSERT INTO web_passkeys (user_id, name, site, credential) VALUES (1, 'k', 'localhost', '{}');",
+    )
+    .execute(&site.app.db)
+    .await
+    .unwrap();
+    assert_eq!(post("/account/passwordless", json!({ "on": true })).await.0, StatusCode::OK);
+    let later = app_code(&secret, now + 60);
+    assert_eq!(site.login_as(login(Some(&later))).await.0, StatusCode::UNAUTHORIZED);
+    let last = site.call(&cookie, Method::DELETE, "/account/passkeys/1", None).await;
+    assert_eq!(last.0, StatusCode::BAD_REQUEST, "the only way in");
+    staff::reset_login(&site.app.db, 1, "correct horse", false).await.unwrap();
+    assert!(site.login_as(login(None)).await.1.is_some(), "a reset removes the extras");
+}
+
+#[tokio::test]
+async fn web_interface_starts_stops_and_moves() {
+    let Some(site) = Site::start("switch").await else { return };
+    let path = &site.app.config_path;
+    let port: u16 = site.url.rsplit(':').next().unwrap().parse().unwrap();
+    let open = |port| async move {
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok()
+    };
+    let state = || async { webserver::look(&site.app.db, path).await.unwrap().state };
+    assert_eq!(state().await, "on");
+    let cookie = site.cookie().await;
+    let off = Some(json!({ "running": false }));
+    assert_eq!(site.call(&cookie, Method::POST, "/web", off).await.0, StatusCode::OK);
+    assert!(!open(port).await);
+    assert_eq!(state().await, "off");
+    webserver::switch(path, true).unwrap();
+    assert!(open(port).await);
+
+    // A busy port is reported, and picked up by itself once it is free.
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = busy.local_addr().unwrap();
+    let mut config = Config::load(path).unwrap();
+    config.web.listen = other;
+    config.save(path).unwrap();
+    assert!(!open(port).await, "the old port is closed");
+    assert!(state().await.starts_with("error: cannot use"), "{}", state().await);
+    drop(busy);
+    config.web.names = vec!["stats.example.com".into()];
+    config.save(path).unwrap();
+    assert!(open(other.port()).await);
+    assert_eq!(state().await, "on");
+    let names = std::fs::read_to_string(path.with_file_name("web-cert.names")).unwrap();
+    assert!(names.contains("stats.example.com"), "new certificate for new names");
+}
+
+#[tokio::test]
+async fn sensitive_changes_need_a_recent_login() {
+    let Some(site) = Site::start("confirm").await else { return };
+    let cookie = site.cookie().await;
+    let post = |path: &'static str, body| site.call(&cookie, Method::POST, path, Some(body));
+    let person = json!({ "username": "eve", "email": "eve@example.com", "role": "staff",
+                         "password": "temporary 1" });
+    sqlx::query("UPDATE web_sessions SET confirmed_at = UTC_TIMESTAMP() - INTERVAL 11 MINUTE")
+        .execute(&site.app.db)
+        .await
+        .unwrap();
+    for (method, path) in [
+        (Method::POST, "/staff"),
+        (Method::PATCH, "/staff/1"),
+        (Method::PUT, "/settings"),
+        (Method::POST, "/web"),
+        (Method::POST, "/restart"),
+        (Method::POST, "/servers"),
+        (Method::DELETE, "/servers/1"),
+        (Method::POST, "/uploads"),
+        (Method::POST, "/account/passkeys/start"),
+        (Method::DELETE, "/account/totp"),
+        (Method::POST, "/account/passwordless"),
+    ] {
+        let (status, body) = site.call(&cookie, method, path, Some(person.clone())).await;
+        assert_eq!((status, &body["confirm"]), (StatusCode::FORBIDDEN, &json!(true)), "{path}");
+    }
+    // Looking around and everyday work go on.
+    site.get(&cookie, "/settings").await;
+    assert_eq!(post("/collector", json!({ "running": true })).await.0, StatusCode::OK);
+
+    let wrong = post("/account/confirm", json!({ "password": "guess" })).await;
+    assert_eq!(wrong.0, StatusCode::BAD_REQUEST);
+    assert_eq!(post("/staff", person.clone()).await.0, StatusCode::FORBIDDEN);
+    let right = post("/account/confirm", json!({ "password": "correct horse" })).await;
+    assert_eq!(right.1["ok"], json!(true), "{}", right.1);
+    assert_eq!(post("/staff", person).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn uploads_cannot_overwrite_settings_or_programs() {
+    let Some(site) = Site::start("targets").await else { return };
+    let cookie = site.cookie().await;
+    let add = |target: &str| {
+        let body = json!({ "name": target, "template": "page.html", "server_id": null,
+                           "method": "sftp", "target": target, "interval_s": 300 });
+        site.call(&cookie, Method::POST, "/uploads", Some(body))
+    };
+    for bad in ["/me/.zshrc", "/me/.ssh/authorized_keys", "web1:/www/shell.php", "/x/a.plist"] {
+        assert_eq!(add(bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(add("web1:/var/www/x/html/stats.html").await.0, StatusCode::OK);
+    // Not even by editing the database.
+    sqlx::query("UPDATE uploads SET host = NULL, path = '/tmp/.statsman-never'")
+        .execute(&site.app.db)
+        .await
+        .unwrap();
+    let upload = publish::list(&site.app.db).await.unwrap().remove(0);
+    assert!(site.app.publisher.send(&upload).await.unwrap_err().to_string().contains("hidden"));
+
+    let big = json!({ "username": "a".repeat(100_000), "password": "x" });
+    assert_eq!(site.login_as(big).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    let page = site.http.get(&site.url).send().await.unwrap();
+    for name in ["permissions-policy", "cross-origin-opener-policy", "x-content-type-options"] {
+        assert!(page.headers().contains_key(name), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn half_open_connections_do_not_block_others() {
+    use tokio::io::AsyncReadExt;
+    let Some(site) = Site::start("flood").await else { return };
+    let port: u16 = site.url.rsplit(':').next().unwrap().parse().unwrap();
+    let mut held = Vec::new();
+    for _ in 0..120 {
+        held.push(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // All but the allowed number have been hung up on.
+    let mut open = 0;
+    for stream in &mut held {
+        let mut byte = [0];
+        let read = tokio::time::timeout(Duration::from_millis(5), stream.read(&mut byte)).await;
+        open += usize::from(read.is_err());
+    }
+    assert!((1..=40).contains(&open), "{open} still open");
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(site.http.get(&site.url).send().await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn default_password_is_never_reachable_from_outside() {
+    let Some(site) = Site::start_with("locked", false).await else { return };
+    let path = &site.app.config_path;
+    let mut config = Config::load(path).unwrap();
+    let port = config.web.listen.port();
+    config.web.listen = ([0, 0, 0, 0], port).into(); // edited by hand
+    config.save(path).unwrap();
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    // This computer's own network address; no packet is sent to find it.
+    let outside = || {
+        std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| {
+            s.connect("192.0.2.1:9")?;
+            s.local_addr()
+        })
+    };
+    let Ok(address) = outside().map(|a| a.ip()) else { return };
+    if address.is_loopback() {
+        return;
+    }
+    let reachable = || async move {
+        let connect = tokio::net::TcpStream::connect((address, port));
+        matches!(tokio::time::timeout(Duration::from_secs(1), connect).await, Ok(Ok(_)))
+    };
+    assert!(!reachable().await, "default password still set");
+    let admin = staff::find(&site.app.db, "admin").await.unwrap();
+    staff::reset_login(&site.app.db, admin.id, "my own password", false).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    assert!(reachable().await, "opens by itself afterwards");
 }

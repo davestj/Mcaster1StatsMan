@@ -2,8 +2,8 @@
 //! Changes take a JSON body, which other web sites cannot send here.
 
 use crate::App;
-use crate::auth::{self, User};
-use crate::settings;
+use crate::auth::{self, LoginResult, User};
+use crate::{account, settings, staff, webserver};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -21,7 +21,12 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 pub enum ApiError {
+    /// Not logged in.
     Denied(&'static str),
+    /// Logged in, but not allowed to.
+    Forbidden(&'static str),
+    /// Allowed, after proving again who they are.
+    Confirm,
     TooMany,
     Bad(String),
     NotFound,
@@ -38,6 +43,11 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::Denied(m) => (StatusCode::UNAUTHORIZED, m.to_string()),
+            Self::Forbidden(m) => (StatusCode::FORBIDDEN, m.to_string()),
+            Self::Confirm => {
+                let body = json!({ "error": "please confirm that it is you", "confirm": true });
+                return (StatusCode::FORBIDDEN, Json(body)).into_response();
+            }
             Self::TooMany => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "too many failed logins, wait 5 minutes".to_string(),
@@ -68,12 +78,22 @@ pub fn router(app: App) -> Router {
     routes()
         .layer(middleware::from_fn_with_state(app.clone(), auth::require_login))
         .route("/login", post(login))
+        .route("/passkey/start", post(account::passkey_login_start))
+        .route("/passkey/finish", post(account::passkey_login_finish))
         .with_state(app)
 }
 
 /// SPOI: no login; only the desktop app's own window can reach this.
 pub fn local_router(app: App) -> Router {
-    routes().layer(Extension(User { name: "local".into(), local: true })).with_state(app)
+    routes()
+        .layer(Extension(User {
+            id: 0,
+            name: "local".into(),
+            admin: true,
+            must_change: false,
+            local: true,
+        }))
+        .with_state(app)
 }
 
 fn routes() -> Router<App> {
@@ -86,8 +106,22 @@ fn routes() -> Router<App> {
         .route("/servers/{id}", patch(change_server).delete(delete_server))
         .route("/settings", get(settings::get).put(settings::put))
         .route("/restart", post(settings::restart))
-        .route("/users", get(settings::users).post(settings::set_user))
-        .route("/users/{name}", delete(settings::remove_user))
+        .route("/web", get(webserver::status).post(webserver::set_running))
+        .route("/staff", get(staff::list).post(staff::add))
+        .route("/staff/{id}", patch(staff::change).delete(staff::remove))
+        .route("/staff/{id}/reset", post(staff::reset))
+        .route("/account", get(account::get))
+        .route("/account/password", post(account::password))
+        .route("/account/passwordless", post(account::passwordless))
+        .route("/account/confirm", post(account::confirm))
+        .route("/account/confirm/start", post(account::confirm_start))
+        .route("/account/confirm/finish", post(account::confirm_finish))
+        .route("/account/totp/start", post(account::totp_start))
+        .route("/account/totp/finish", post(account::totp_finish))
+        .route("/account/totp", delete(account::totp_remove))
+        .route("/account/passkeys/start", post(account::passkey_add_start))
+        .route("/account/passkeys/finish", post(account::passkey_add_finish))
+        .route("/account/passkeys/{id}", delete(account::passkey_remove))
         .route("/templates", get(settings::templates))
         .route("/servers/{id}/history", get(server_history))
         .route("/mounts/{id}/history", get(mount_history))
@@ -108,6 +142,7 @@ fn routes() -> Router<App> {
 struct Login {
     username: String,
     password: String,
+    code: Option<String>,
 }
 
 async fn login(
@@ -115,8 +150,15 @@ async fn login(
     ConnectInfo(from): ConnectInfo<SocketAddr>,
     Json(body): Json<Login>,
 ) -> Result<Response, ApiError> {
-    let cookie = auth::login(&app, from.ip(), &body.username, body.password).await?;
-    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+    let code = body.code.as_deref();
+    Ok(match auth::login(&app, from.ip(), &body.username, body.password, code).await? {
+        LoginResult::In(cookie) => with_cookie(cookie),
+        LoginResult::NeedCode => Json(json!({ "need_code": true })).into_response(),
+    })
+}
+
+pub fn with_cookie(cookie: String) -> Response {
+    ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -132,7 +174,9 @@ async fn logout(
 }
 
 async fn me(Extension(user): Extension<User>) -> Json<Value> {
-    Json(json!({ "user": user.name, "local": user.local }))
+    Json(
+        json!({ "user": user.name, "local": user.local, "admin": user.admin, "must_change": user.must_change }),
+    )
 }
 
 #[derive(FromRow)]

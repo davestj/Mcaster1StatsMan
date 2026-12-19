@@ -1,29 +1,30 @@
 //! HTTPS API and web page for StatsMan.
 
+mod account;
 mod api;
 pub mod auth;
 pub mod engine;
 mod icons;
+mod limits;
 mod settings;
+pub mod staff;
 mod tls;
+mod totp;
+pub mod webserver;
 
-use anyhow::{Context, Result};
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
-use axum::http::{HeaderValue, header};
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum_server::Handle;
 use sqlx::MySqlPool;
-use statsman_core::config::Web;
 use statsman_core::crypto::Vault;
 use statsman_core::publish::Publisher;
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-use tracing::{info, warn};
 
 #[derive(Clone)]
 pub struct App {
@@ -34,45 +35,33 @@ pub struct App {
     /// The settings file, which the settings screen rewrites.
     pub config_path: PathBuf,
     pub logins: Arc<auth::LoginGuard>,
-}
-
-/// Serves until `shutdown` completes. `data_dir` holds the automatic certificate.
-pub async fn serve(
-    config: &Web,
-    data_dir: &Path,
-    app: App,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> Result<()> {
-    let tls = tls::load(config, data_dir).await?;
-    if !auth::any_user(&app.db).await? {
-        warn!("nobody can log in to the web page yet: run `statsmand user set <name>`");
-    }
-    let listener = std::net::TcpListener::bind(config.listen)
-        .with_context(|| format!("cannot listen on {}", config.listen))?;
-    listener.set_nonblocking(true)?;
-    info!("web interface on https://{}", listener.local_addr()?);
-
-    let handle = Handle::new();
-    let stopper = handle.clone();
-    tokio::spawn(async move {
-        shutdown.await;
-        // Live-update streams never finish by themselves, so set a limit.
-        stopper.graceful_shutdown(Some(Duration::from_secs(2)));
-    });
-    axum_server::from_tcp_rustls(listener, tls)?
-        .handle(handle)
-        .serve(router(app).into_make_service_with_connect_info::<SocketAddr>())
-        .await?;
-    Ok(())
+    /// Passkey and authenticator set-ups that are halfway.
+    pub pending: Arc<account::Pending>,
 }
 
 fn router(app: App) -> Router {
-    pages().nest("/api", api::router(app)).layer(axum::middleware::map_response(secure_headers))
+    finish(pages().nest("/api", api::router(app)))
 }
 
 /// The same site for the desktop app's own window, without a login.
 pub fn local_router(app: App) -> Router {
-    pages().nest("/api", api::local_router(app))
+    finish(pages().nest("/api", api::local_router(app)))
+}
+
+/// What applies to every answer, on the web and in the desktop app.
+fn finish(router: Router) -> Router {
+    router
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(axum::middleware::map_response(secure_headers))
+        .layer(axum::middleware::from_fn(time_limit))
+}
+
+/// Longer than anything here takes, including waiting for news (25 s).
+async fn time_limit(request: Request, next: Next) -> Response {
+    match tokio::time::timeout(Duration::from_secs(60), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 fn pages() -> Router {
@@ -81,7 +70,6 @@ fn pages() -> Router {
         .route("/app.js", get(|| file("text/javascript", include_str!("../ui/app.js"))))
         .route("/chart.js", get(|| file("text/javascript", include_str!("../ui/chart.js"))))
         .route("/style.css", get(|| file("text/css", include_str!("../ui/style.css"))))
-        .layer(DefaultBodyLimit::max(64 * 1024))
 }
 
 async fn file(kind: &'static str, body: &'static str) -> Response {
@@ -94,11 +82,19 @@ async fn secure_headers(mut response: Response) -> Response {
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-             img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+             img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; \
+             object-src 'none'",
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::CACHE_CONTROL, "no-store"),
+        (HeaderName::from_static("cross-origin-opener-policy"), "same-origin"),
+        (HeaderName::from_static("cross-origin-resource-policy"), "same-origin"),
+        (
+            HeaderName::from_static("permissions-policy"),
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=(), \
+             publickey-credentials-get=(self), publickey-credentials-create=(self)",
+        ),
     ] {
         // Previews bring their own, stricter policy.
         headers.entry(name).or_insert(HeaderValue::from_static(value));

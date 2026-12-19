@@ -17,9 +17,11 @@ pub struct Config {
     pub ssh_config: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Web {
+    /// Changed by Start and Stop; StatsMan follows changes to this section
+    /// while it runs.
     pub enabled: bool,
     /// 127.0.0.1 is this computer only; 0.0.0.0 allows remote access.
     pub listen: SocketAddr,
@@ -104,6 +106,19 @@ impl Config {
             self.web.cert.is_some() == self.web.key.is_some(),
             "set both the certificate and its key, or neither"
         );
+        for name in &self.web.names {
+            let part = |p: &str| {
+                (1..=63).contains(&p.len())
+                    && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !p.starts_with('-')
+                    && !p.ends_with('-')
+            };
+            ensure!(
+                name.parse::<std::net::IpAddr>().is_ok()
+                    || (name.len() <= 253 && name.split('.').all(part)),
+                "{name:?} is not a host name or IP address"
+            );
+        }
         Ok(())
     }
 
@@ -128,8 +143,14 @@ impl Config {
 
 /// Creates a file only its owner can read; fails if it already exists.
 pub fn write_private_new(path: &Path, data: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    if let Some(dir) = path.parent()
+        && !dir.exists()
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)?;
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

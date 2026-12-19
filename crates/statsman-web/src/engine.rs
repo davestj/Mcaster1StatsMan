@@ -1,10 +1,9 @@
 //! Everything that runs in the background, for both the daemon and the app.
 
-use crate::App;
+use crate::{App, webserver};
 use anyhow::Result;
 use sqlx::MySqlPool;
 use statsman_core::collector::{Collector, Lock};
-use statsman_core::config::Web;
 use statsman_core::db;
 use statsman_core::dnas::Client;
 use statsman_core::rules::Enforcer;
@@ -19,10 +18,8 @@ pub enum End {
 }
 
 /// Collector, uploads, bans and web server together; if one fails, all end.
-/// Taking the lock first means the web port is free as well.
 pub async fn run(
     app: App,
-    web: &Web,
     lock: Lock,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<End> {
@@ -52,23 +49,12 @@ pub async fn run(
     let publisher = app.publisher.clone();
     let enforcer =
         Enforcer::new(app.db.clone(), app.vault.clone(), Client::new()?, publisher.clone());
-    let data_dir = publisher.data_dir.clone();
-    let result = if web.enabled {
-        tokio::try_join!(
-            collector.run_with(lock, wait()),
-            publisher.run(wait()),
-            enforcer.run(wait()),
-            crate::serve(web, &data_dir, app, wait()),
-        )
-        .map(|_| ())
-    } else {
-        tokio::try_join!(
-            collector.run_with(lock, wait()),
-            publisher.run(wait()),
-            enforcer.run(wait())
-        )
-        .map(|_| ())
-    };
+    let result = tokio::try_join!(
+        collector.run_with(lock, wait()),
+        publisher.run(wait()),
+        enforcer.run(wait()),
+        webserver::run(app, wait()),
+    );
     if result.is_err() {
         signal.abort();
     }

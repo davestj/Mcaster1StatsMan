@@ -11,8 +11,10 @@ use statsman_core::crypto::Vault;
 use statsman_core::db::{self, NewServer, ServerType};
 use statsman_core::dnas::{Client, normalize_url};
 use statsman_core::publish::Publisher;
-use statsman_core::rules;
+use statsman_core::{backup, rules};
 use statsman_web::engine::{self, End};
+use statsman_web::staff::{self, NewPerson};
+use statsman_web::webserver;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -44,9 +46,15 @@ enum Command {
     /// Send pages and database backups on a schedule
     #[command(subcommand)]
     Upload(upload::UploadCommand),
+    /// Set the backup passphrase, or open a backup
+    #[command(subcommand)]
+    Backup(BackupCommand),
     /// Work with page templates
     #[command(subcommand)]
     Template(upload::TemplateCommand),
+    /// Start, stop or check the web interface
+    #[command(subcommand)]
+    Web(WebCommand),
     /// Run in the background and start at login
     #[command(subcommand)]
     Service(service::Command),
@@ -127,10 +135,39 @@ enum ServerCommand {
 
 #[derive(Subcommand)]
 enum UserCommand {
-    /// Create a web user, or change their password
-    Set { name: String },
-    /// Delete a web user
-    Remove { name: String },
+    /// Add someone, or give them a new password and remove their other
+    /// sign-in methods
+    Set {
+        name: String,
+        #[arg(long)]
+        email: Option<String>,
+        /// admin or staff (for someone new; default: admin)
+        #[arg(long)]
+        role: Option<String>,
+    },
+    List,
+    /// Delete someone
+    Remove {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Choose the passphrase that new backups are encrypted with
+    Passphrase,
+    /// Print a backup as SQL, to restore it:
+    /// statsmand backup open FILE | mariadb DATABASE
+    Open { file: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum WebCommand {
+    /// Turn the web interface on, without restarting StatsMan
+    Start,
+    /// Turn it off; collecting goes on
+    Stop,
+    Status,
 }
 
 #[derive(Args)]
@@ -187,6 +224,12 @@ async fn run_command() -> Result<()> {
         .with_ansi(std::io::stderr().is_terminal())
         .init();
     let cli = Cli::parse();
+    // Needs no settings: the computer that made the backup may be gone.
+    if let Command::Backup(BackupCommand::Open { file }) = &cli.command {
+        let from =
+            std::fs::File::open(file).with_context(|| format!("cannot read {}", file.display()))?;
+        return backup::open(from, &read_password("Backup passphrase")?, std::io::stdout().lock());
+    }
     if let Command::Test { url } = &cli.command {
         return test(&normalize_url(url)?).await;
     }
@@ -214,6 +257,7 @@ async fn run_command() -> Result<()> {
     let publisher = Publisher {
         db: pool.clone(),
         config: config.clone(),
+        vault: vault.clone(),
         data_dir: std::path::absolute(path.parent().context("config file has no folder")?)?,
         updates: updates.clone(),
     };
@@ -229,9 +273,10 @@ async fn run_command() -> Result<()> {
                 updates,
                 config_path: path.clone(),
                 logins: Default::default(),
+                pending: Default::default(),
             };
             let lock = Lock::acquire(&app.db).await?;
-            if engine::run(app, &config.web, lock, shutdown_signal()?).await? == End::Restart {
+            if engine::run(app, lock, shutdown_signal()?).await? == End::Restart {
                 return restart();
             }
         }
@@ -240,19 +285,18 @@ async fn run_command() -> Result<()> {
         }
         Command::Rule(command) => rule(&pool, command).await?,
         Command::Upload(command) => upload::upload(&publisher, command).await?,
-        Command::Template(command) => upload::template(&publisher, command).await?,
-        Command::User(UserCommand::Set { name }) => {
-            let password = read_password("New password")?;
+        Command::Backup(BackupCommand::Open { .. }) => unreachable!("handled above"),
+        Command::Backup(BackupCommand::Passphrase) => {
+            let passphrase = read_password("New backup passphrase")?;
             if std::io::stdin().is_terminal() {
-                ensure!(password == read_password("Again")?, "the passwords differ");
+                ensure!(passphrase == read_password("Again")?, "the passphrases differ");
             }
-            statsman_web::auth::set_user(&pool, &name, &password).await?;
-            println!("saved user {name}");
+            backup::set_passphrase(&pool, &vault, &passphrase).await?;
+            println!("saved; write it down: without it, no backup can be opened");
         }
-        Command::User(UserCommand::Remove { name }) => {
-            statsman_web::auth::remove_user(&pool, &name).await?;
-            println!("removed user {name}");
-        }
+        Command::Template(command) => upload::template(&publisher, command).await?,
+        Command::User(command) => user(&pool, command).await?,
+        Command::Web(command) => web(&pool, &path, command).await?,
         Command::Start => {
             db::set_collector_running(&pool, true).await?;
             println!("collecting is on (needs `statsmand run` to be active)");
@@ -371,6 +415,84 @@ async fn server(pool: &sqlx::MySqlPool, vault: &Vault, command: ServerCommand) -
         }
         ServerCommand::Enable { server } => set_enabled(pool, &server, true).await?,
         ServerCommand::Disable { server } => set_enabled(pool, &server, false).await?,
+    }
+    Ok(())
+}
+
+async fn user(pool: &sqlx::MySqlPool, command: UserCommand) -> Result<()> {
+    match command {
+        UserCommand::Set { name, email, role } => {
+            let known = staff::find(pool, &name).await.ok();
+            let password = read_password("New password")?;
+            if std::io::stdin().is_terminal() {
+                ensure!(password == read_password("Again")?, "the passwords differ");
+            }
+            if let Some(person) = known {
+                ensure!(
+                    email.is_none() && role.is_none(),
+                    "{name} already exists; change the email or role on the Staff screen"
+                );
+                staff::reset_login(pool, person.id, &password, false).await?;
+                println!("new password saved for {name}");
+            } else {
+                let new = NewPerson {
+                    username: &name,
+                    email: email.as_deref(),
+                    role: role.as_deref().unwrap_or("admin"),
+                    password: &password,
+                    temporary: false,
+                };
+                staff::create(pool, new).await?;
+                println!("added {name}");
+            }
+        }
+        UserCommand::List => {
+            for p in staff::people(pool).await? {
+                let state = match (p.active, p.must_change) {
+                    (false, _) => "disabled",
+                    (_, true) => "must choose a password",
+                    _ => "active",
+                };
+                println!(
+                    "{:20} {:6} {:30} {state}, {} passkeys{}",
+                    p.username,
+                    p.role,
+                    p.email.as_deref().unwrap_or("no email"),
+                    p.passkeys,
+                    if p.has_totp { ", authenticator app" } else { "" }
+                );
+            }
+        }
+        UserCommand::Remove { name } => {
+            staff::delete(pool, staff::find(pool, &name).await?.id).await?;
+            println!("removed {name}");
+        }
+    }
+    Ok(())
+}
+
+async fn web(pool: &sqlx::MySqlPool, path: &std::path::Path, command: WebCommand) -> Result<()> {
+    match command {
+        WebCommand::Start => {
+            webserver::switch(path, true)?;
+            println!("the web interface is on while `statsmand run` or the app is active");
+        }
+        WebCommand::Stop => {
+            webserver::switch(path, false)?;
+            println!("the web interface is off");
+        }
+        WebCommand::Status => {
+            let s = webserver::look(pool, path).await?;
+            let who = if s.remote { "any computer" } else { "this computer only" };
+            println!("{}  {}  ({who})", s.state, s.url);
+            if s.default_password {
+                println!(
+                    "log in as {} with password {} and change it",
+                    staff::DEFAULT_USER,
+                    staff::DEFAULT_PASSWORD
+                );
+            }
+        }
     }
     Ok(())
 }

@@ -3,6 +3,7 @@
 //! Uses the system's own sftp and scp, so your keys, ssh agent, host aliases
 //! and known hosts just work and no passwords are stored.
 
+use crate::crypto::Vault;
 use crate::report::{Report, Templates};
 use crate::{backup, config, db};
 use anyhow::{Context, Result, bail, ensure};
@@ -92,9 +93,46 @@ pub fn parse_target(target: &str) -> Result<(Option<&str>, &str)> {
     Ok((Some(host), path))
 }
 
+/// Parts of a path; both kinds of slash, because Windows takes either.
+fn parts(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '\\']).filter(|p| !p.is_empty())
+}
+
+fn extension(path: &str) -> String {
+    let name = parts(path).last().unwrap_or("");
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// Pages can be set up over the web, but are written with this account's
+/// rights. They may only become web files: never settings, keys or programs.
+fn check_page_file(path: &str) -> Result<()> {
+    ensure!(parts(path).all(|p| !p.starts_with('.')), "hidden files and folders are not allowed");
+    ensure!(
+        ["html", "htm", "json", "xml", "txt"].contains(&extension(path).as_str()),
+        "the file name must end in .html, .htm, .json, .xml or .txt"
+    );
+    Ok(())
+}
+
+/// The same for the file a server reads banned addresses from.
+pub fn check_ban_file(target: &str) -> Result<()> {
+    let (_, path) = parse_target(target)?;
+    let name = parts(path).last().unwrap_or("").to_ascii_lowercase();
+    ensure!(parts(path).all(|p| !p.starts_with('.')), "hidden files and folders are not allowed");
+    ensure!(
+        ["ban", "deny", "block"].iter().any(|word| name.contains(word)) && extension(path) != "php",
+        "the file name must contain ban, deny or block, such as banned_ips.txt"
+    );
+    Ok(())
+}
+
 /// Backups hold listener IPs and password hashes: never in a web folder.
-fn refuse_web_folder(path: &str) -> Result<()> {
-    let web = path.split(['/', '\\']).any(|part| {
+fn check_backup_folder(path: &str) -> Result<()> {
+    ensure!(
+        parts(path).all(|p| !matches!(p, ".." | ".ssh" | ".gnupg")),
+        "choose another folder for backups"
+    );
+    let web = parts(path).any(|part| {
         ["html", "htdocs", "public_html", "public", "webroot", "wwwroot"]
             .contains(&part.to_ascii_lowercase().as_str())
     });
@@ -110,8 +148,15 @@ pub async fn add(db: &MySqlPool, templates: &Templates, new: NewUpload<'_>) -> R
         Some(template) => {
             templates.source(template)?;
             ensure!(!path.ends_with('/'), "give the full file name, such as {path}index.html");
+            check_page_file(path)?;
         }
-        None => refuse_web_folder(path)?,
+        None => {
+            check_backup_folder(path)?;
+            ensure!(
+                backup::has_passphrase(db).await?,
+                "set a backup passphrase in Settings first; backups are always encrypted"
+            );
+        }
     }
     let done = sqlx::query(
         "INSERT INTO uploads (name, kind, template, server_id, method, host, path, interval_s)
@@ -177,6 +222,7 @@ pub async fn remove(db: &MySqlPool, id: u32) -> sqlx::Result<()> {
 pub struct Publisher {
     pub db: MySqlPool,
     pub config: config::Config,
+    pub vault: Vault,
     pub data_dir: PathBuf,
     pub updates: watch::Sender<u64>,
 }
@@ -271,6 +317,8 @@ impl Publisher {
 
     async fn send_page(&self, upload: &Upload) -> Result<u64> {
         let template = upload.template.as_deref().context("upload has no template")?;
+        // Checked when added, and again in case the database was edited.
+        check_page_file(&upload.path)?;
         let text = self.render(template, upload.server_id).await?;
         let work = self.scratch()?;
         let file = work.0.join("page");
@@ -280,18 +328,19 @@ impl Publisher {
     }
 
     async fn send_backup(&self, upload: &Upload) -> Result<u64> {
-        refuse_web_folder(&upload.path)?;
+        check_backup_folder(&upload.path)?;
         let work = self.scratch()?;
-        let file = work.0.join("backup.sql.gz");
+        let passphrase = backup::passphrase(&self.db, &self.vault).await?;
+        let file = work.0.join("backup");
         let size = tokio::time::timeout(
             BACKUP_TIMEOUT,
-            backup::dump(&self.config.database, &work.0, &file),
+            backup::dump(&self.config.database, &work.0, &file, passphrase),
         )
         .await
         .context("the backup took too long")??;
         // One file per weekday: a week of history that cleans up after itself.
         let day = chrono::Local::now().format("%a").to_string().to_lowercase();
-        let name = format!("{}-{day}.sql.gz", self.config.database.name);
+        let name = format!("{}-{day}.sql.gz.age", self.config.database.name);
         let path = format!("{}/{name}", upload.path.trim_end_matches('/'));
         self.deliver(&upload.into(), &file, &path, "600", BACKUP_TIMEOUT).await?;
         Ok(size)
@@ -326,7 +375,9 @@ impl Publisher {
         }
     }
 
+    /// Writes a ban file.
     pub async fn send_text(&self, target: &str, text: &str) -> Result<()> {
+        check_ban_file(target)?;
         let (host, path) = parse_target(target)?;
         let work = self.scratch()?;
         let file = work.0.join("text");
@@ -381,6 +432,9 @@ impl Publisher {
         parse_target(&format!("{host}:{path}"))?;
         let local = file.to_str().context("the data folder has an unusual name")?;
         ensure!(!local.contains(['"', '\\', '\n']), "the data folder has an unusual name");
+        // Sent with the final rights from the start: a backup must not be
+        // readable by others even for the moment until chmod runs.
+        set_mode(file, mode)?;
         if to.scp {
             self.ssh_tool("scp", &["-p", "--", local, &format!("{host}:{partial}")], "", limit)
                 .await?;
@@ -390,7 +444,7 @@ impl Publisher {
             // "-" in front means: carry on if this fails (the folder exists).
             let mkdir = if to.make_folder { format!("-mkdir {folder}\n") } else { String::new() };
             let batch = format!(
-                "{mkdir}put \"{local}\" {partial}\nchmod {mode} {partial}\nrename {partial} {path}\n"
+                "{mkdir}put -p \"{local}\" {partial}\nchmod {mode} {partial}\nrename {partial} {path}\n"
             );
             self.ssh_tool("sftp", &["-b", "-", "--", host], &batch, limit).await
         }
@@ -449,6 +503,18 @@ impl Drop for Scratch {
     }
 }
 
+fn set_mode(file: &Path, mode: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mode = u32::from_str_radix(mode, 8)?;
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(file, mode)?;
+    }
+    #[cfg(not(unix))]
+    let _ = (file, mode);
+    Ok(())
+}
+
 fn deliver_locally(file: &Path, target: &Path, mode: &str, make_folder: bool) -> Result<()> {
     let folder = target.parent().context("no folder in path")?;
     if make_folder {
@@ -457,15 +523,14 @@ fn deliver_locally(file: &Path, target: &Path, mode: &str, make_folder: bool) ->
     let name = target.file_name().context("no file name in path")?.to_string_lossy();
     let partial = folder.join(format!(".{name}.part"));
     let failed = |e| anyhow::anyhow!("cannot write {}: {e}", target.display());
-    std::fs::copy(file, &partial).map_err(failed)?;
-    #[cfg(unix)]
-    {
-        let mode = u32::from_str_radix(mode, 8)?;
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
-        std::fs::set_permissions(&partial, mode)?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
+    // Private until complete, and a new file: never through a link that
+    // someone else may have put there.
+    let _ = std::fs::remove_file(&partial);
+    crate::config::write_private_new(&partial, b"")?;
+    let mut from = std::fs::File::open(file)?;
+    let mut to = std::fs::OpenOptions::new().write(true).open(&partial).map_err(failed)?;
+    std::io::copy(&mut from, &mut to).map_err(failed)?;
+    set_mode(&partial, mode)?;
     std::fs::rename(&partial, target).map_err(failed)
 }
 
@@ -499,10 +564,38 @@ mod tests {
     }
 
     #[test]
+    fn only_harmless_files_can_be_written() {
+        for good in ["/var/www/x/html/stats.html", "site/stats.JSON", "/a/stats.inc.html"] {
+            assert!(check_page_file(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "/Users/me/.zshrc",
+            "/Users/me/.ssh/authorized_keys",
+            "/Users/me/.ssh/x.html",
+            "/var/www/html/shell.php",
+            "/x/Library/LaunchAgents/a.plist",
+            "/etc/crontab",
+            "/a/../.profile",
+            "C:\\x\\.ssh\\a.txt",
+            "/a/x.html.sh",
+            "/a/.htaccess",
+        ] {
+            assert!(check_page_file(bad).is_err(), "{bad}");
+        }
+        for good in ["h:/etc/mcaster1/banned_ips.txt", "/opt/dnas/deny-ip", "h:block.list"] {
+            assert!(check_ban_file(good).is_ok(), "{good}");
+        }
+        for bad in ["/me/.ssh/authorized_keys", "/etc/passwd", "h:.ssh/banned", "/www/ban.php"] {
+            assert!(check_ban_file(bad).is_err(), "{bad}");
+        }
+        assert!(check_backup_folder("/me/.ssh").is_err());
+    }
+
+    #[test]
     fn backups_stay_out_of_web_folders() {
         for bad in ["/var/www/x.com/html", "/var/www/x.com/html/b", "public_html/b", "/x/HTDOCS"] {
-            assert!(refuse_web_folder(bad).is_err(), "{bad}");
+            assert!(check_backup_folder(bad).is_err(), "{bad}");
         }
-        assert!(refuse_web_folder("/var/www/x.com/.backups").is_ok());
+        assert!(check_backup_folder("/var/www/x.com/.backups").is_ok());
     }
 }

@@ -111,7 +111,7 @@ input[type=checkbox] { accent-color: var(--button); width: 16px; height: 16px; m
 .segments button:last-child { border-radius: 0 8px 8px 0; }
 [aria-pressed="true"] { background: var(--button); border-color: var(--button); color: #ffffff; }
 [aria-pressed="true"]:hover { color: #ffffff; }
-#server-form { margin-top: 14px; padding: 14px; border-radius: 12px; background: var(--accent); }
+#server-form, .panel { margin-top: 14px; padding: 14px; border-radius: 12px; background: var(--accent); }
 #upload-form, #rule-form { margin-top: 12px; }
 
 /* ---- Tables ---- */
@@ -162,6 +162,16 @@ dialog::backdrop { background: rgb(13 35 66 / .6); }
 .end { justify-content: end; }
 fieldset { border: 1px solid var(--line); border-radius: 12px; margin: 16px 0 0; padding: 10px 16px 16px; display: grid; gap: 12px; min-width: 0; }
 legend { font-weight: 800; padding: 0 6px; }
+body:not(.admin) [data-admin], body:not(.admin) .actions.admin { display: none !important; }
+.middle { align-items: center; }
+.notice { margin: 0; padding: 10px 14px; border-left: 4px solid #ffc42e; border-radius: 8px; background: var(--accent); }
+.totp { display: flex; flex-wrap: wrap; gap: 20px; align-items: start; }
+.totp img { border-radius: 8px; background: #ffffff; }
+.totp > div { flex: 1; min-width: 240px; display: grid; gap: 8px; justify-items: start; }
+code { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
+#first, #confirm { width: min(440px, calc(100vw - 32px)); }
+#first form, #confirm form { display: grid; gap: 14px; }
+#first p, #confirm p { margin: 0; }
 #settings-form > .row { margin-top: 16px; align-items: center; }
 
 @media (max-width: 700px) {

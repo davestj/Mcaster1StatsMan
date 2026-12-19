@@ -1,7 +1,7 @@
 # Mcaster1StatsMan - Streaming Server Statistics Manager
 
 [![License: GPL v2+](https://img.shields.io/badge/License-GPL_v2+-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.0--beta-brightgreen.svg)](https://github.com/davestj/Mcaster1StatsMan/releases)
+[![Version](https://img.shields.io/badge/version-0.6.0--beta-brightgreen.svg)](https://github.com/davestj/Mcaster1StatsMan/releases)
 [![Last Commit](https://img.shields.io/github/last-commit/davestj/Mcaster1StatsMan)](https://github.com/davestj/Mcaster1StatsMan/commits)
 [![Language: Rust](https://img.shields.io/badge/language-Rust-b7410e.svg)](https://www.rust-lang.org/)
 [![Desktop: Tauri 2](https://img.shields.io/badge/desktop-Tauri_2-24C8DB.svg)](https://tauri.app/)
@@ -27,14 +27,15 @@
 shows them live. Use it as a desktop app, as a background service with an HTTPS web interface, or
 both. It replaces CastIt and ScastD, and is part of the Mcaster1 family.
 
-> **Beta:** made for internal use on trusted networks. Read [SPOI.md](SPOI.md), the list of known
-> security points of interest, before opening it to the internet.
+> **Beta:** made for internal use on trusted networks. Read the open points in [SPOI.md](SPOI.md)
+> before opening it to the internet.
 
 ### 🎯 Key Features
 
 - 📡 **Multi-Server, Multi-Mount** - Watch any number of servers at once, each on its own schedule
 - 🖥️ **Desktop or Daemon** - A native window with a tray icon, or a background service; they hand over to each other
-- 🔒 **HTTPS Web Interface** - The same screens in any browser, with logins and live updates
+- 🔒 **HTTPS Web Interface** - The same screens in any browser, with live updates; start and stop it any time
+- 🔑 **Staff and Strong Logins** - Administrator and staff roles, passkeys, YubiKeys, authenticator apps and passwordless accounts
 - 📈 **History and Charts** - From the last 6 hours to a year, with automatic summaries
 - 🎶 **Song History** - What played on every mount, when, for how long, and to how many listeners
 - 👥 **Listener Sessions** - IP address, player, referer and connection time, searchable by IP range
@@ -81,14 +82,13 @@ statsmand init
 # 4. Add a server
 statsmand server add "My DNAS" https://dnas.example.com:9443 --admin-user admin
 
-# 5. Create a login for the web interface
-statsmand user set admin
-
-# 6. Start
+# 5. Start
 statsmand run
 ```
 
-Open **https://localhost:8943**. The browser warns about the self-signed certificate.
+Open **https://localhost:8943** and log in as **admin** with password **changeme**. StatsMan then asks
+for your email and a new password; nothing else works until you set them. The browser warns about
+the self-signed certificate.
 
 ### Running in the Background
 
@@ -134,6 +134,40 @@ scripts/build-macos.sh --no-notarize    # signed only
 
 This needs Apple Developer ID certificates and a `notarytool` keychain profile; see the top of the
 script. Both contain the app and `statsmand`. The PKG also links `statsmand` into `/usr/local/bin`.
+
+---
+
+## 🔑 Web Interface and Staff
+
+The web interface has the same screens as the desktop app. Start, stop and configure it under
+**Settings**, from the tray icon, or with `statsmand web start`, `stop` and `status`. Changes take
+effect at once, without interrupting collecting.
+
+### 👥 Staff
+
+Add people on the **Staff** screen. They get a temporary password and choose their own at first login.
+
+| Role | Can do |
+|---|---|
+| **Administrator** | Everything |
+| **Staff** | See everything, including listener IPs, and manage bans and reserved slots |
+
+Lost a phone or key? An administrator can use **Reset login**, also from the desktop app, or run
+`statsmand user set <name>`.
+
+### 🔐 Sign-in Methods
+
+Everyone manages their own under their name at the top right of the web page:
+
+- **Passkeys and security keys** - YubiKey and other FIDO2 keys, 1Password, LastPass, phones,
+  Touch ID and Windows Hello
+- **Passwordless** - with at least one passkey, the password can be turned off completely
+- **Authenticator app** - Google Authenticator, Microsoft Authenticator and others, as a second step
+  after the password
+
+Browsers tie passkeys to a host name and, except on `localhost`, require a trusted certificate. For
+use from other computers, add the host name and your own certificate in Settings. They do not work on
+bare IP addresses.
 
 ---
 
@@ -322,7 +356,11 @@ scripts/version-bump.sh minor     # new features; use patch for fixes
 
 ## 🔒 Security
 
-- **Known points of interest** are listed in [SPOI.md](SPOI.md), for review before StatsMan leaves beta
+- **Audited** - [SPOI.md](SPOI.md) has the results of the SAST and DAST audit, what was fixed, and what is open
+- **Sensitive changes** ask for your password, code or passkey again after 10 minutes
+- **Uploads** can only write web files, and never hidden files or folders
+- **Listener IPs** are deleted after a year; change it in Settings
+- **Backups are encrypted** with your passphrase, in the [age](https://age-encryption.org) format. To restore: `statsmand backup open FILE | mariadb DATABASE`
 - **Never commit** `statsman.toml`, `statsman.key`, certificates or database dumps. `.gitignore`
   covers them
 - **Use a dedicated MariaDB account** rather than root outside development
@@ -365,10 +403,11 @@ any later version - see [LICENSE](LICENSE). It comes with no warranty.
 
 ## 🌟 Roadmap
 
-### Current Version (0.3.0-beta)
+### Current Version (0.6.0-beta)
 ✅ Mcaster1DNAS, Icecast2, SHOUTcast v2 and Steamcast stats  
 ✅ MariaDB storage with automatic summaries and cleanup  
-✅ HTTPS web interface with logins and live updates  
+✅ HTTPS web interface with live updates, start and stop  
+✅ Staff roles, passkeys, security keys, authenticator apps, passwordless login  
 ✅ Desktop app with tray icon and alerts  
 ✅ Mcaster1 look with light and dark mode, and an icon for each server type  
 ✅ Settings dialog, and adding, editing and deleting servers  
@@ -376,12 +415,12 @@ any later version - see [LICENSE](LICENSE). It comes with no warranty.
 ✅ Listener sessions, IP bans and kicks  
 ✅ Website templates and backups over SFTP and SCP  
 ✅ Signed macOS PKG and DMG build  
+✅ SAST and DAST security audit  
 
 ### Upcoming
 - [ ] **Linux installer** - and testing of the systemd service
 - [ ] **Windows installer** - and running as a Windows service
 - [ ] **Reserved slots on Mcaster1DNAS** - needs a server change
-- [ ] **Security audit** - SAST and DAST review of everything in [SPOI.md](SPOI.md)
 
 ---
 

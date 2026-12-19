@@ -13,9 +13,11 @@
 <form id="login" hidden>
 <div>
   <div class="brand"><svg aria-hidden="true"><use href="#i-tower"/></svg><span><b>Mcaster1</b><small>StatsMan</small></span></div>
-  <label>User <input name="username" autocomplete="username" required></label>
+  <label>User name or email <input name="username" autocomplete="username webauthn" required></label>
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <label id="login-code" hidden>Code from your authenticator app <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></label>
   <button class="primary">Log in</button>
+  <button type="button" id="passkey-login"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>Use a passkey or security key</button>
   <p class="error" role="alert"></p>
 </div>
 </form>
@@ -28,19 +30,20 @@
       <button data-view="listeners"><svg class="icon" aria-hidden="true"><use href="#i-listeners"/></svg>Listeners</button>
       <button data-view="access"><svg class="icon" aria-hidden="true"><use href="#i-ban"/></svg>Bans</button>
       <button data-view="uploads"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Uploads</button>
+      <button data-view="staff" data-admin><svg class="icon" aria-hidden="true"><use href="#i-staff"/></svg>Staff</button>
       <button data-view="log"><svg class="icon" aria-hidden="true"><use href="#i-log"/></svg>Log</button>
     </nav>
     <span class="grow"></span>
     <span id="live" class="muted"></span>
-    <button id="collect"></button>
-    <button id="open-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
-    <button id="logout"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>Log out</button>
+    <button id="collect" data-admin></button>
+    <button id="open-account"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span id="account-name"></span></button>
+    <button id="open-settings" data-admin><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
   </header>
 
   <main id="overview">
     <section id="tiles" class="tiles"></section>
     <section>
-      <div class="row"><h2><svg class="icon" aria-hidden="true"><use href="#i-servers"/></svg>Servers</h2><span class="grow"></span><button id="add"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>Add server</button></div>
+      <div class="row"><h2><svg class="icon" aria-hidden="true"><use href="#i-servers"/></svg>Servers</h2><span class="grow"></span><button id="add" data-admin><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>Add server</button></div>
       <form id="server-form" class="row" hidden>
         <label>Name <input name="name" required maxlength="100"></label>
         <label>Type
@@ -58,6 +61,7 @@
         <label>Ban file on the server <input name="ban_file" placeholder="host:/path/banned_ips.txt"></label>
         <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Save</button>
         <button type="button" id="cancel">Cancel</button>
+        <p id="http-notice" class="notice hint" hidden>This address starts with http://, so the admin password crosses the network unencrypted. Use https:// if the server supports it.</p>
         <p class="error" role="alert"></p>
       </form>
       <div class="scroll"><table id="servers"></table></div>
@@ -119,7 +123,7 @@
   <main id="uploads" hidden>
     <section>
       <h2><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Uploads</h2>
-      <form id="upload-form" class="row">
+      <form id="upload-form" class="row" data-admin>
         <label>Name <input name="name" required maxlength="100"></label>
         <label>Send <select name="template"></select></label>
         <label>To <input name="target" required size="36" placeholder="host:/path/stats.html"></label>
@@ -131,6 +135,24 @@
         <p class="error" role="alert"></p>
       </form>
       <div class="scroll"><table id="upload-list"></table></div>
+    </section>
+  </main>
+
+  <main id="staff" hidden>
+    <section>
+      <div class="row"><h2><svg class="icon" aria-hidden="true"><use href="#i-staff"/></svg>Staff</h2><span class="grow"></span><button id="add-person"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>Add person</button></div>
+      <p class="muted">People who can log in to the web interface. <b>Administrators</b> can do everything. <b>Staff</b> can see everything and manage bans, but not servers, uploads, settings or people.</p>
+      <form id="person-form" class="row panel" hidden>
+        <label>User name <input name="username" required maxlength="100" autocomplete="off"></label>
+        <label>Email <input name="email" type="email" required maxlength="255" size="28" autocomplete="off"></label>
+        <label>Role <select name="role"><option value="staff">Staff</option><option value="admin">Administrator</option></select></label>
+        <label>Temporary password <input name="password" type="text" minlength="10" autocomplete="off"></label>
+        <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Save</button>
+        <button type="button" id="cancel-person">Cancel</button>
+        <p class="muted hint">Give them the temporary password yourself. They choose their own at first login.</p>
+        <p class="error" role="alert"></p>
+      </form>
+      <div class="scroll"><table id="people"></table></div>
     </section>
   </main>
 
@@ -154,7 +176,13 @@
   <form id="settings-form">
     <fieldset>
       <legend><svg class="icon" aria-hidden="true"><use href="#i-web"/></svg>Web interface</legend>
-      <label class="check"><input type="checkbox" name="web_enabled"> Show StatsMan in web browsers</label>
+      <div class="row middle">
+        <span id="web-state" class="status"></span>
+        <a id="web-url" target="_blank" rel="noopener"></a>
+        <span class="grow"></span>
+        <button type="button" id="web-switch"></button>
+      </div>
+      <p id="web-default" class="notice" hidden></p>
       <div class="row">
         <label>Who can open it
           <select name="web_remote"><option value="no">This computer only</option><option value="yes">Any computer on the network</option></select>
@@ -187,8 +215,18 @@
       <div class="row">
         <label>Keep every sample (days) <input name="raw_days" type="number" min="1" max="3650" required></label>
         <label>Keep 5-minute summaries (days) <input name="five_minute_days" type="number" min="1" max="3650" required></label>
+        <label>Keep listener IPs (days) <input name="listener_days" type="number" min="1" max="3650" required></label>
       </div>
-      <p class="muted">Hourly and daily summaries are always kept.</p>
+      <p class="muted">Hourly and daily summaries, songs, bans and reserved slots are always kept. Older listener sessions are deleted for good.</p>
+    </fieldset>
+    <fieldset>
+      <legend><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Backup encryption</legend>
+      <div class="row middle"><span id="passphrase-state" class="status"></span><span class="muted">Backups are always encrypted with this passphrase.</span></div>
+      <div class="row">
+        <label class="wide">New passphrase, at least 12 characters <input name="backup_passphrase" type="password" minlength="12" maxlength="90" autocomplete="new-password"></label>
+        <label class="wide">The same again <input name="backup_again" type="password" maxlength="90" autocomplete="new-password"></label>
+      </div>
+      <p class="notice">Write it down and keep it away from this computer. Without it, nobody can open your backups, not even you. After a change, older backups still need the old one.</p>
     </fieldset>
     <fieldset>
       <legend><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Uploads</legend>
@@ -202,15 +240,70 @@
     </div>
     <p class="muted">StatsMan <span id="version"></span>. Settings file: <span id="settings-file"></span></p>
   </form>
-  <form id="user-form">
-    <fieldset>
-      <legend><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>Web logins</legend>
-      <table id="users"></table>
-      <div class="row">
-        <label>User <input name="name" required maxlength="100" autocomplete="off"></label>
-        <label>New password <input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
-        <button class="primary">Add or change</button>
+</dialog>
+
+<dialog id="first" aria-labelledby="first-title">
+  <form id="first-form">
+    <h2 id="first-title"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Choose your own password</h2>
+    <p class="muted">You logged in with a temporary password. Nothing else works until you replace it.</p>
+    <label id="first-email">Your email <input name="email" type="email" maxlength="255" autocomplete="email"></label>
+    <label>New password, at least 10 characters <input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
+    <label>The same again <input name="again" type="password" required autocomplete="new-password"></label>
+    <p class="error" role="alert"></p>
+    <div class="row end"><button type="button" id="first-logout">Log out</button><button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <form id="confirm-form">
+    <h2 id="confirm-title"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Is it still you?</h2>
+    <p class="muted">This change needs a recent login. You won't be asked again for 10 minutes.</p>
+    <label class="with-password">Password <input name="password" type="password" autocomplete="current-password"></label>
+    <label id="confirm-code">Code from your authenticator app <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></label>
+    <p class="error" role="alert"></p>
+    <div class="row end"><button type="button" id="confirm-cancel">Cancel</button><button type="button" id="confirm-passkey"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>Use passkey</button><button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Confirm</button></div>
+  </form>
+</dialog>
+
+<dialog id="account" aria-labelledby="account-title">
+  <div class="row"><h2 id="account-title"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span></span></h2><span class="grow"></span><button type="button" id="logout"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>Log out</button><button type="button" id="close-account"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>Close</button></div>
+  <p id="account-who" class="muted"></p>
+  <fieldset>
+    <legend><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>Passkeys and security keys</legend>
+    <p class="muted">Log in with a YubiKey or other security key, 1Password, LastPass, your phone, Touch ID or Windows Hello. No password or code needed.</p>
+    <div class="scroll"><table id="passkeys"></table></div>
+    <form id="passkey-form" class="row">
+      <label>Name <input name="name" required maxlength="100" placeholder="YubiKey, 1Password…"></label>
+      <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>Add passkey or security key</button>
+      <p class="error" role="alert"></p>
+    </form>
+    <p id="passkey-problem" class="notice" hidden></p>
+    <label class="check"><input type="checkbox" id="passwordless"> Passwordless: turn off my password and only accept my passkeys</label>
+  </fieldset>
+  <fieldset>
+    <legend><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>Authenticator app</legend>
+    <div class="row middle"><span id="totp-state" class="status"></span><span class="muted">Google Authenticator, Microsoft Authenticator and others. Asks for a 6-digit code after the password.</span><span class="grow"></span><button type="button" id="totp-switch"></button></div>
+    <form id="totp-form" class="totp" hidden>
+      <img alt="QR code to scan with the authenticator app" width="200" height="200">
+      <div>
+        <p>1. Scan this with the app, or type this key into it:</p>
+        <p><code></code></p>
+        <label>2. Enter the code it shows <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+        <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Turn on</button>
+        <p class="error" role="alert"></p>
       </div>
+    </form>
+  </fieldset>
+  <form id="password-form">
+    <fieldset>
+      <legend><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Change password</legend>
+      <div class="row">
+        <label id="current-password">Current password <input name="current" type="password" autocomplete="current-password"></label>
+        <label>New password <input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
+        <label>The same again <input name="again" type="password" required autocomplete="new-password"></label>
+        <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Change</button>
+      </div>
+      <p id="password-saved" role="status"></p>
       <p class="error" role="alert"></p>
     </fieldset>
   </form>

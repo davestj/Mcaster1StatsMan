@@ -146,6 +146,7 @@ async fn all_server_types_and_bans() {
     let publisher = Publisher {
         db: pool.clone(),
         config: Config { database, ..Default::default() },
+        vault: vault.clone(),
         data_dir: dir.clone(),
         updates: Default::default(),
     };

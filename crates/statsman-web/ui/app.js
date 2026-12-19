@@ -29,7 +29,14 @@ function button(text, { icon: name, ...options }) {
 
 // Row buttons show only their icon; the label is the tooltip.
 function actions(...buttons) {
-  return el('span', { className: 'actions' }, ...buttons.filter(Boolean).map(([text, { icon: name, ...options }]) => {
+  return actionsFor('actions', buttons);
+}
+// The same, but only administrators see them.
+function adminActions(...buttons) {
+  return actionsFor('actions admin', buttons);
+}
+function actionsFor(className, buttons) {
+  return el('span', { className }, ...buttons.filter(Boolean).map(([text, { icon: name, ...options }]) => {
     const node = el('button', { title: text, ...options }, icon(name));
     node.setAttribute('aria-label', text);
     return node;
@@ -44,7 +51,11 @@ async function api(path, { method = 'GET', body } = {}) {
   }
   const response = await fetch(`/api${path}`, options);
   const data = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
-  if (response.status === 401 && path !== '/login') showLogin();
+  if (response.status === 401 && path !== '/login' && !path.startsWith('/passkey/')) showLogin();
+  if (data.confirm) {
+    await confirmIdentity();
+    return api(path, { method, body });
+  }
   if (!response.ok) throw new Error(data.error);
   return data;
 }
@@ -90,7 +101,9 @@ function showLogin() {
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   $('#app').hidden = true;
   $('#login').hidden = false;
-  $('#login [name=username]').focus();
+  const name = $('#login').elements.username;
+  name.value ||= localStorage.getItem('user') ?? '';
+  (name.value ? $('#login').elements.password : name).focus();
 }
 
 // Runs a form's action and shows any problem inside that form.
@@ -112,15 +125,242 @@ function onSubmit(form, action) {
 }
 
 onSubmit($('#login'), async form => {
-  await api('/login', { method: 'POST', body: form });
-  $('#login').reset();
+  const code = $('#login-code');
+  if (code.hidden) delete form.code;
+  const { need_code } = await api('/login', { method: 'POST', body: form });
+  if (need_code) {
+    code.hidden = false;
+    code.querySelector('input').focus();
+    return;
+  }
+  await loggedIn();
+});
+
+async function loggedIn() {
+  localStorage.setItem('user', $('#login').elements.username.value);
+  $('#login').elements.password.value = '';
+  $('#login').elements.code.value = '';
+  $('#login-code').hidden = true;
+  await start();
+}
+
+$('#passkey-login').addEventListener('click', async () => {
+  const form = $('#login');
+  const error = form.querySelector('.error');
+  error.textContent = '';
+  if (!form.elements.username.reportValidity()) return;
+  try {
+    const { id, options } = await api('/passkey/start', { method: 'POST', body: { username: form.elements.username.value } });
+    const credential = await passkey('get', options);
+    await api('/passkey/finish', { method: 'POST', body: { id, credential } });
+    await loggedIn();
+  } catch (problem) {
+    error.textContent = problem.message;
+  }
+});
+
+async function logOut() {
+  await api('/logout', { method: 'POST', body: {} }).catch(() => {});
+  showLogin();
+}
+
+// ---- passkeys and security keys ----
+
+const toBytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const toText = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// Asks the browser to make ('create') or use ('get') a passkey.
+async function passkey(action, { publicKey }) {
+  if (!window.PublicKeyCredential) throw new Error('This browser cannot use passkeys here. Open the page over HTTPS in a current browser.');
+  const withIds = list => list?.map(c => ({ ...c, id: toBytes(c.id) }));
+  publicKey.challenge = toBytes(publicKey.challenge);
+  if (publicKey.user) publicKey.user.id = toBytes(publicKey.user.id);
+  publicKey.excludeCredentials = withIds(publicKey.excludeCredentials) ?? [];
+  if (publicKey.allowCredentials) publicKey.allowCredentials = withIds(publicKey.allowCredentials);
+  let result;
+  try {
+    result = await navigator.credentials[action]({ publicKey });
+  } catch (problem) {
+    if (problem.name === 'InvalidStateError') throw new Error('This passkey or security key is already added.');
+    if (/certificate/i.test(problem.message)) throw new Error('The browser only allows passkeys on sites with a trusted certificate. Set your own certificate in Settings, or use https://localhost on this computer.');
+    if (problem.name === 'NotAllowedError') throw new Error('Cancelled, or it took too long. Please try again.');
+    throw problem;
+  }
+  const { response } = result;
+  const parts = ['clientDataJSON', 'attestationObject', 'authenticatorData', 'signature', 'userHandle'];
+  return {
+    id: result.id, rawId: toText(result.rawId), type: result.type, extensions: {},
+    response: Object.fromEntries(parts.filter(p => response[p]).map(p => [p, toText(response[p])])),
+  };
+}
+
+// ---- confirming a sensitive change ----
+
+// Asks for the password, code or passkey again. Throws if that is cancelled.
+async function confirmIdentity() {
+  const account = await api('/account');
+  const dialog = $('#confirm'), form = $('#confirm-form'), key = $('#confirm-passkey');
+  const here = account.passkeys.some(k => k.site === location.hostname);
+  form.reset();
+  form.querySelector('.error').textContent = '';
+  form.querySelector('.with-password').hidden = !account.password;
+  form.elements.password.required = account.password;
+  $('#confirm-code').hidden = !account.totp || !account.password;
+  form.elements.code.required = account.totp && account.password;
+  form.querySelector('button.primary').hidden = !account.password;
+  key.hidden = !here;
+  let confirmed = false;
+  const done = () => { confirmed = true; dialog.close(); };
+  confirmWith = async body => {
+    await api('/account/confirm', { method: 'POST', body });
+    done();
+  };
+  key.onclick = async () => {
+    try {
+      const { id, options } = await api('/account/confirm/start', { method: 'POST', body: {} });
+      await api('/account/confirm/finish', { method: 'POST', body: { id, credential: await passkey('get', options) } });
+      done();
+    } catch (problem) {
+      form.querySelector('.error').textContent = problem.message;
+    }
+  };
+  dialog.showModal();
+  await new Promise(closed => dialog.addEventListener('close', closed, { once: true }));
+  if (!confirmed) throw new Error('Not changed: you did not confirm that it is you.');
+}
+let confirmWith = null;
+onSubmit($('#confirm-form'), form => confirmWith({ password: form.password, code: form.code || null }));
+$('#confirm-cancel').addEventListener('click', () => $('#confirm').close());
+
+// ---- first login ----
+
+async function chooseFirstPassword() {
+  const account = await api('/account');
+  $('#first-form').reset();
+  $('#first-email').hidden = Boolean(account.email);
+  $('#first-email input').required = !account.email;
+  // The login page stays behind the dialog as its background.
+  $('#login').hidden = false;
+  $('#first').showModal();
+}
+$('#first').addEventListener('cancel', e => e.preventDefault());
+$('#first-logout').addEventListener('click', logOut);
+onSubmit($('#first-form'), async form => {
+  if (form.password !== form.again) throw new Error('The two passwords are not the same.');
+  await api('/account/password', { method: 'POST', body: { password: form.password, email: form.email || null } });
+  $('#first-form').reset();
+  $('#first').close();
   await start();
 });
 
-$('#logout').addEventListener('click', async () => {
-  await api('/logout', { method: 'POST', body: {} });
-  showLogin();
+// ---- my account ----
+
+async function loadAccount() {
+  const a = await api('/account');
+  $('#account-title span').textContent = a.user;
+  $('#account-who').textContent = `${a.email ?? 'No email'} · ${a.role === 'admin' ? 'Administrator' : 'Staff'}`;
+  table($('#passkeys'), [
+    ['Name', k => el('span', { className: 'with-icon' }, icon('key', 'icon kind'), k.name)],
+    ['Works on', k => k.site],
+    ['Added', k => when(k.created), 'nowrap'],
+    ['Last used', k => k.last_used ? when(k.last_used) : 'never', 'nowrap'],
+    ['', k => actions(['Remove', { icon: 'delete', type: 'button', className: 'risky', onclick: () => removePasskey(k) }]), 'nowrap'],
+  ], a.passkeys, 'No passkeys yet.');
+  $('#passkey-problem').textContent = a.passkey_problem ?? '';
+  $('#passkey-problem').hidden = !a.passkey_problem;
+  $('#passkey-form').hidden = Boolean(a.passkey_problem);
+  $('#passwordless').checked = !a.password;
+  $('#passwordless').disabled = a.password && !a.passkeys.length;
+  $('#totp-state').textContent = a.totp ? 'On' : 'Off';
+  $('#totp-state').classList.toggle('good', a.totp);
+  $('#totp-switch').replaceChildren(icon(a.totp ? 'close' : 'phone'), a.totp ? 'Turn off' : 'Set up');
+  $('#totp-switch').onclick = a.totp ? removeTotp : startTotp;
+  $('#totp-switch').hidden = false;
+  $('#totp-form').hidden = true;
+  $('#current-password').hidden = !a.password;
+  $('#current-password input').required = a.password;
+}
+
+$('#open-account').addEventListener('click', async () => {
+  try {
+    await loadAccount();
+    $('#password-form').reset();
+    $('#passkey-form').reset();
+    $('#password-saved').textContent = '';
+    for (const error of $('#account').querySelectorAll('.error')) error.textContent = '';
+    $('#account').showModal();
+    $('#account').scrollTop = 0;
+  } catch (problem) {
+    showProblem(problem);
+  }
 });
+$('#close-account').addEventListener('click', () => $('#account').close());
+
+onSubmit($('#passkey-form'), async form => {
+  const { id, options } = await api('/account/passkeys/start', { method: 'POST', body: {} });
+  const credential = await passkey('create', options);
+  await api('/account/passkeys/finish', { method: 'POST', body: { id, name: form.name, credential } });
+  $('#passkey-form').reset();
+  await loadAccount();
+});
+
+async function removePasskey(key) {
+  if (!await ask(`Remove ${key.name}?`, 'You cannot log in with it any more. It may still be listed in your password manager or on the key.', 'Remove')) return;
+  await api(`/account/passkeys/${key.id}`, { method: 'DELETE' }).catch(showProblem);
+  await loadAccount();
+}
+
+$('#passwordless').addEventListener('change', async e => {
+  const on = e.target.checked;
+  if (!on || await ask('Turn off your password?', 'From now on only your passkeys and security keys can log you in. Add a second one in case you lose the first. If you lose them all, an administrator can reset your login, also from the desktop app.', 'Turn off password')) {
+    await api('/account/passwordless', { method: 'POST', body: { on } }).catch(showProblem);
+  }
+  await loadAccount();
+});
+
+let totpId = null;
+
+async function startTotp() {
+  try {
+    const { id, secret, qr } = await api('/account/totp/start', { method: 'POST', body: {} });
+    totpId = id;
+    const form = $('#totp-form');
+    form.reset();
+    form.querySelector('.error').textContent = '';
+    form.querySelector('img').src = `data:image/svg+xml,${encodeURIComponent(qr)}`;
+    form.querySelector('code').textContent = secret.match(/.{1,4}/g).join(' ');
+    form.hidden = false;
+    $('#totp-switch').hidden = true;
+    form.elements.code.focus();
+  } catch (problem) {
+    showProblem(problem);
+  }
+}
+
+onSubmit($('#totp-form'), async form => {
+  const result = await api('/account/totp/finish', { method: 'POST', body: { id: totpId, code: form.code } });
+  if (!result.ok) {
+    totpId = result.id;
+    throw new Error('That code is not right. Check that the phone shows the correct time, and try the next code.');
+  }
+  await loadAccount();
+});
+
+async function removeTotp() {
+  if (!await ask('Turn off the authenticator app?', 'Your password alone will be enough to log in.', 'Turn off')) return;
+  await api('/account/totp', { method: 'DELETE' }).catch(showProblem);
+  await loadAccount();
+}
+
+onSubmit($('#password-form'), async form => {
+  $('#password-saved').textContent = '';
+  if (form.password !== form.again) throw new Error('The two passwords are not the same.');
+  await api('/account/password', { method: 'POST', body: { current: form.current || null, password: form.password } });
+  $('#password-form').reset();
+  $('#password-saved').textContent = 'Password changed. Your other devices are logged out.';
+});
+
+$('#logout').addEventListener('click', logOut);
 
 // ---- overview ----
 
@@ -175,7 +415,7 @@ function render() {
     ['Every', s => `${s.interval_s}s`, 'num'],
     ['Listener IPs', s => s.type === 'steamcast' ? 'Not available' : s.admin_user ? 'Collected' : 'Needs login'],
     ['Last answer', s => el('span', { textContent: clock(s.last_ok), title: when(s.last_ok) }), 'nowrap'],
-    ['', s => actions(
+    ['', s => adminActions(
       ['Edit', { icon: 'edit', onclick: () => openServerForm(s) }],
       [s.enabled ? 'Disable' : 'Enable', { icon: s.enabled ? 'pause' : 'play', onclick: () => change(`/servers/${s.id}`, 'PATCH', { enabled: !s.enabled }) }],
       ['Delete', { icon: 'delete', className: 'risky', onclick: () => deleteServer(s) }],
@@ -242,8 +482,15 @@ function openServerForm(server) {
     }
   }
   updateBanField();
+  updateHttpNotice();
   serverForm.scrollIntoView({ block: 'nearest' });
 }
+
+function updateHttpNotice() {
+  const { url, admin_password } = serverForm.elements;
+  $('#http-notice').hidden = !(url.value.trim().toLowerCase().startsWith('http://') && (admin_password.value || editing?.admin_user));
+}
+serverForm.addEventListener('input', updateHttpNotice);
 
 function updateBanField() {
   const { type, ban_file } = serverForm.elements;
@@ -498,7 +745,7 @@ async function loadUploads() {
         u.enabled && u.error ? el('div', { className: 'muted', textContent: u.error }) : null);
     }],
     ['Last sent', u => when(u.last_ok), 'nowrap'],
-    ['', u => actions(
+    ['', u => adminActions(
       u.enabled && ['Send now', { icon: 'send', onclick: update(u, { run_now: true }) }],
       [u.enabled ? 'Disable' : 'Enable', { icon: u.enabled ? 'pause' : 'play', onclick: update(u, { enabled: !u.enabled }) }],
       ['Delete', { icon: 'delete', className: 'risky', onclick: () => deleteUpload(u) }],
@@ -526,7 +773,7 @@ async function loadEvents() {
 function showView(view) {
   for (const b of $('nav').children) b.dataset.view === view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   for (const m of document.querySelectorAll('main')) m.hidden = m.id !== view;
-  ({ listeners: searchListeners, access: loadRules, uploads: () => { fillUploadForm(); loadUploads(); }, log: loadEvents })[view]?.();
+  ({ listeners: searchListeners, access: loadRules, uploads: () => { if (me.admin) fillUploadForm(); loadUploads(); }, staff: loadStaff, log: loadEvents })[view]?.();
 }
 
 $('nav').addEventListener('click', e => {
@@ -537,17 +784,20 @@ $('nav').addEventListener('click', e => {
 // ---- settings ----
 
 const settingsForm = $('#settings-form');
+let webEnabled = true;
 
 $('#open-settings').addEventListener('click', async () => {
   try {
     const { file, settings: s } = await api('/settings');
     const values = {
-      web_enabled: s.web.enabled, web_remote: s.web.remote ? 'yes' : 'no', web_port: s.web.port,
+      web_remote: s.web.remote ? 'yes' : 'no', web_port: s.web.port,
       web_names: s.web.names.join(', '), web_cert: s.web.cert, web_key: s.web.key,
       db_host: s.database.host, db_port: s.database.port, db_socket: s.database.socket,
       db_user: s.database.user, db_password: '', db_no_password: !s.database.has_password, db_name: s.database.name,
-      raw_days: s.raw_days, five_minute_days: s.five_minute_days, ssh_config: s.ssh_config,
+      raw_days: s.raw_days, five_minute_days: s.five_minute_days, listener_days: s.listener_days, ssh_config: s.ssh_config,
+      backup_passphrase: '', backup_again: '',
     };
+    showPassphraseState(s.has_backup_passphrase);
     for (const [name, value] of Object.entries(values)) {
       const field = settingsForm.elements[name];
       if (field.type === 'checkbox') field.checked = value; else field.value = value;
@@ -559,7 +809,8 @@ $('#open-settings').addEventListener('click', async () => {
     $('#version').textContent = state.version;
     $('#settings-saved').textContent = '';
     $('#restart').hidden = true;
-    await loadUsers();
+    webEnabled = s.web.enabled;
+    await loadWebState();
     $('#settings').showModal();
     $('#settings').scrollTop = 0;
   } catch (problem) {
@@ -567,6 +818,11 @@ $('#open-settings').addEventListener('click', async () => {
   }
 });
 $('#close-settings').addEventListener('click', () => $('#settings').close());
+
+function showPassphraseState(set) {
+  $('#passphrase-state').textContent = set ? 'Passphrase set' : 'Not set: no backups yet';
+  $('#passphrase-state').classList.toggle('good', set);
+}
 
 function updatePasswordField() {
   const { db_password, db_no_password } = settingsForm.elements;
@@ -577,6 +833,9 @@ settingsForm.elements.db_no_password.addEventListener('change', updatePasswordFi
 
 onSubmit(settingsForm, async f => {
   $('#settings-saved').textContent = '';
+  // Start and Stop may have been used since the dialog was opened.
+  webEnabled = (await api('/web')).enabled;
+  if (f.backup_passphrase !== f.backup_again) throw new Error('The two backup passphrases are not the same.');
   const database = { host: f.db_host, port: Number(f.db_port), socket: f.db_socket, user: f.db_user, name: f.db_name };
   // Left out means: keep the password as it is.
   if (f.db_no_password) database.password = '';
@@ -584,44 +843,121 @@ onSubmit(settingsForm, async f => {
   const { restart } = await api('/settings', { method: 'PUT', body: {
     database,
     web: {
-      enabled: Boolean(f.web_enabled), remote: f.web_remote === 'yes', port: Number(f.web_port),
+      enabled: webEnabled, remote: f.web_remote === 'yes', port: Number(f.web_port),
       names: f.web_names.split(',').map(n => n.trim()).filter(Boolean), cert: f.web_cert, key: f.web_key,
     },
-    ssh_config: f.ssh_config, raw_days: Number(f.raw_days), five_minute_days: Number(f.five_minute_days),
+    ssh_config: f.ssh_config, raw_days: Number(f.raw_days), five_minute_days: Number(f.five_minute_days), listener_days: Number(f.listener_days),
+    ...(f.backup_passphrase ? { backup_passphrase: f.backup_passphrase } : {}),
   } });
   $('#settings-saved').textContent = restart ? 'Saved. Restart StatsMan to use the changes.' : 'Saved.';
   $('#restart').hidden = !restart;
+  if (f.backup_passphrase) showPassphraseState(true);
+  settingsForm.elements.backup_passphrase.value = settingsForm.elements.backup_again.value = '';
+  const port = location.port || '443';
+  if (!me.local && webEnabled && port !== f.web_port) {
+    $('#settings-saved').textContent = `Saved. The page moves to https://${location.hostname}:${f.web_port} now.`;
+  } else {
+    setTimeout(() => loadWebState().catch(() => {}), 1800);
+  }
 });
 
 $('#restart').addEventListener('click', async () => {
   $('#restart').hidden = true;
   await api('/restart', { method: 'POST', body: {} }).catch(showProblem);
-  const { web_enabled, web_port } = settingsForm.elements;
-  const moved = location.protocol === 'https:' && (!web_enabled.checked || (location.port || '443') !== web_port.value);
-  $('#settings-saved').textContent = !moved ? 'Restarting…'
-    : web_enabled.checked ? `Restarting. Open https://${location.hostname}:${web_port.value} in a few seconds.`
-    : 'Restarting. The web interface will be off.';
-  if (!moved) setTimeout(() => $('#settings').close(), 1500);
+  $('#settings-saved').textContent = 'Restarting…';
+  setTimeout(() => $('#settings').close(), 1500);
 });
 
-async function loadUsers() {
-  table($('#users'), [
-    ['User', name => el('span', { className: 'with-icon' }, icon('user', 'icon kind'), name)],
-    ['', name => button('Remove', { icon: 'delete', type: 'button', onclick: () => removeUser(name) }), 'num'],
-  ], await api('/users'), 'Nobody can log in to the web interface yet.');
+async function loadWebState() {
+  const w = await api('/web');
+  const on = w.state === 'on', failed = w.state.startsWith('error');
+  const settled = on === w.enabled || failed;
+  $('#web-state').textContent = !settled ? 'Changing…' : on ? 'Running' : failed ? 'Not running' : 'Stopped';
+  $('#web-state').className = `status ${on ? 'good' : failed ? 'bad' : ''}`;
+  $('#web-url').textContent = on ? w.url : failed ? '' : 'Nobody can open it in a browser.';
+  if (on) $('#web-url').href = w.url; else $('#web-url').removeAttribute('href');
+  if (failed) $('#web-url').textContent = w.state.replace('error: ', '');
+  $('#web-switch').replaceChildren(icon(w.enabled ? 'stop' : 'play'), w.enabled ? 'Stop' : 'Start');
+  $('#web-switch').onclick = () => switchWeb(!w.enabled);
+  $('#web-default').hidden = !w.default_password;
+  $('#web-default').textContent = `First login: user ${w.default_user}, password ${w.default_pass}. StatsMan then asks for a new password. Until that is done, the page cannot be opened to other computers.`;
+  return settled;
 }
 
-async function removeUser(name) {
-  if (!await ask(`Remove ${name}?`, 'They are logged out of the web interface at once.', 'Remove')) return;
-  await api(`/users/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(showProblem);
-  await loadUsers();
+async function switchWeb(running) {
+  if (!running && !me.local && !await ask('Stop the web interface?', 'This page stops working for everyone. Collecting goes on. Start it again from the desktop app or with "statsmand web start".', 'Stop')) return;
+  try {
+    await api('/web', { method: 'POST', body: { running } });
+    for (let i = 0; i < 12 && !await loadWebState(); i++) await new Promise(done => setTimeout(done, 400));
+  } catch (problem) {
+    if (me.local || running) showProblem(problem);
+  }
 }
 
-onSubmit($('#user-form'), async form => {
-  await api('/users', { method: 'POST', body: form });
-  $('#user-form').reset();
-  await loadUsers();
+// ---- staff ----
+
+const personForm = $('#person-form');
+let editingPerson = null;
+
+async function loadStaff() {
+  table($('#people'), [
+    ['Name', p => el('span', { className: 'with-icon' }, icon('user', 'icon kind'), el('span', { className: 'stack' }, p.username, p.username === me.user && !me.local ? el('small', { className: 'muted', textContent: 'you' }) : null))],
+    ['Email', p => p.email ?? ''],
+    ['Role', p => p.role === 'admin' ? 'Administrator' : 'Staff', 'nowrap'],
+    ['Status', p => el('span', { className: `status ${p.active && !p.must_change ? 'good' : ''}`, textContent: !p.active ? 'Disabled' : p.must_change ? 'Must set password' : 'Active' }), 'nowrap'],
+    ['Logs in with', p => [p.password && 'password', p.totp && 'app code', p.passkeys && `${p.passkeys} passkey${p.passkeys > 1 ? 's' : ''}`].filter(Boolean).join(', ')],
+    ['Last login', p => p.last_login ? when(p.last_login) : 'never', 'nowrap'],
+    ['', p => actions(
+      ['Edit', { icon: 'edit', onclick: () => openPersonForm(p) }],
+      ['Reset login', { icon: 'lock', onclick: () => resetPerson(p) }],
+      [p.active ? 'Disable' : 'Enable', { icon: p.active ? 'pause' : 'play', onclick: () => changePerson(p, 'PATCH', { active: !p.active }) }],
+      ['Delete', { icon: 'delete', className: 'risky', onclick: () => deletePerson(p) }],
+    ), 'nowrap'],
+  ], await api('/staff'), 'Nobody yet. Starting the web interface creates the first administrator.');
+}
+
+function openPersonForm(person, resetting = false) {
+  editingPerson = person && { ...person, resetting };
+  personForm.reset();
+  personForm.hidden = false;
+  personForm.querySelector('.error').textContent = '';
+  const { username, email, role, password } = personForm.elements;
+  username.disabled = Boolean(person);
+  email.disabled = role.disabled = resetting;
+  const needsPassword = !person || resetting;
+  password.required = needsPassword;
+  password.closest('label').hidden = !needsPassword;
+  personForm.querySelector('.hint').hidden = !needsPassword;
+  if (person) {
+    username.value = person.username;
+    email.value = person.email ?? '';
+    role.value = person.role;
+  }
+  (resetting ? password : person ? email : username).focus();
+}
+$('#add-person').addEventListener('click', () => openPersonForm(null));
+$('#cancel-person').addEventListener('click', () => { personForm.hidden = true; });
+
+onSubmit(personForm, async form => {
+  if (editingPerson?.resetting) await api(`/staff/${editingPerson.id}/reset`, { method: 'POST', body: { password: form.password } });
+  else if (editingPerson) await api(`/staff/${editingPerson.id}`, { method: 'PATCH', body: { email: form.email, role: form.role } });
+  else await api('/staff', { method: 'POST', body: form });
+  personForm.hidden = true;
+  await loadStaff();
 });
+
+async function changePerson(person, method, body) {
+  await api(`/staff/${person.id}`, { method, body }).catch(showProblem);
+  await loadStaff();
+}
+
+async function resetPerson(person) {
+  if (await ask(`Reset the login of ${person.username}?`, 'For someone who lost their password, phone or key. Their passkeys and authenticator app are removed, they are logged out everywhere, and you give them a temporary password.', 'Continue')) openPersonForm(person, true);
+}
+
+async function deletePerson(person) {
+  if (await ask(`Delete ${person.username}?`, 'They are logged out at once and cannot log in any more. Use Disable to block them for a while instead.', 'Delete')) await changePerson(person, 'DELETE');
+}
 
 // ---- live updates ----
 
@@ -664,13 +1000,19 @@ async function watch() {
   }
 }
 
+let me = { local: false, admin: false };
+
 async function start() {
-  const me = await api('/me');
-  $('#logout').hidden = me.local;
+  me = await api('/me');
+  document.body.classList.toggle('admin', me.admin);
+  if (me.must_change) return chooseFirstPassword();
+  $('#open-account').hidden = me.local;
+  $('#account-name').textContent = me.user;
   await refresh();
   $('#login').hidden = true;
   $('#app').hidden = false;
   $('#footer-version').textContent = state.version;
+  if (document.querySelector('nav [aria-current]').hasAttribute('data-admin') && !me.admin) showView('overview');
   watch();
 }
 

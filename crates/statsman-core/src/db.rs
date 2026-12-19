@@ -4,7 +4,7 @@ use crate::config::Database;
 use crate::crypto::Vault;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
-use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions};
+use sqlx::mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlSslMode};
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, FromRow, MySqlPool};
 use std::time::Duration;
 
@@ -92,8 +92,11 @@ fn options(config: &Database) -> MySqlConnectOptions {
         .port(config.port)
         .username(&config.user)
         .password(&config.password);
+    let remote = !["localhost", "127.0.0.1", "::1"].contains(&config.host.as_str());
     match &config.socket {
         Some(path) => options.socket(path),
+        // Passwords and listener data must not cross a network in the clear.
+        None if remote => options.ssl_mode(MySqlSslMode::Required),
         None => options,
     }
 }
@@ -227,7 +230,7 @@ pub async fn set_ban_file(db: &MySqlPool, server: &Server, target: &str) -> Resu
             matches!(server.server_type, ServerType::Dnas | ServerType::Icecast2),
             "only Mcaster1DNAS and Icecast2 use a ban file"
         );
-        crate::publish::parse_target(target)?;
+        crate::publish::check_ban_file(target)?;
     }
     if target == server.ban_file.as_deref() {
         return Ok(());
@@ -293,6 +296,23 @@ pub async fn set_setting(db: &MySqlPool, name: &str, value: i64) -> sqlx::Result
     sqlx::query("REPLACE INTO settings (name, value) VALUES (?, ?)")
         .bind(name)
         .bind(value.to_string())
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+pub async fn text_setting(db: &MySqlPool, name: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT value FROM settings WHERE name = ?")
+        .bind(name)
+        .fetch_optional(db)
+        .await
+}
+
+pub async fn set_text_setting(db: &MySqlPool, name: &str, value: &str) -> sqlx::Result<()> {
+    let value: String = value.chars().take(255).collect();
+    sqlx::query("REPLACE INTO settings (name, value) VALUES (?, ?)")
+        .bind(name)
+        .bind(value)
         .execute(db)
         .await
         .map(|_| ())

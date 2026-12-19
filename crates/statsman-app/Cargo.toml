@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow = "1"
 axum = "0.8"
+open = "5.4.5"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 sqlx = { version = "0.9", default-features = false, features = ["mysql"] }
 statsman-core = { path = "../statsman-core" }
