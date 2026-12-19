@@ -3,6 +3,7 @@
 mod api;
 pub mod auth;
 pub mod engine;
+mod settings;
 mod tls;
 
 use anyhow::{Context, Result};
@@ -17,7 +18,7 @@ use statsman_core::config::Web;
 use statsman_core::crypto::Vault;
 use statsman_core::publish::Publisher;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -29,6 +30,8 @@ pub struct App {
     pub vault: Vault,
     pub publisher: Publisher,
     pub updates: watch::Sender<u64>,
+    /// The settings file, which the settings screen rewrites.
+    pub config_path: PathBuf,
     pub logins: Arc<auth::LoginGuard>,
 }
 

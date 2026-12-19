@@ -1,9 +1,14 @@
 //! Summarizes samples into 5-minute, hourly and daily rows, then deletes
 //! detail that is old enough. Safe to interrupt and to run again.
 
+use crate::db::setting;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::{AssertSqlSafe, MySqlPool};
+
+/// How long detail is kept unless changed in the settings.
+pub const RAW_DAYS: i64 = 14;
+pub const FIVE_MINUTE_DAYS: i64 = 90;
 
 pub const LEVELS: [i64; 3] = [300, 3600, 86400];
 
@@ -51,14 +56,6 @@ const FROM_FINER: [&str; 2] = [
      GROUP BY server_id, b",
 ];
 
-async fn setting(db: &MySqlPool, name: &str) -> sqlx::Result<Option<i64>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE name = ?")
-        .bind(name)
-        .fetch_optional(db)
-        .await?;
-    Ok(value.and_then(|v| v.parse().ok()))
-}
-
 pub async fn run(db: &MySqlPool, now: DateTime<Utc>) -> Result<()> {
     let now = now.timestamp();
     let mut finer: Option<i64> = None;
@@ -70,13 +67,13 @@ pub async fn run(db: &MySqlPool, now: DateTime<Utc>) -> Result<()> {
         }
         if size == LEVELS[0] {
             // Only detail that has been summarized may go.
-            let raw_days = setting(db, "raw_days").await?.unwrap_or(14).max(1);
+            let raw_days = setting(db, "raw_days").await?.unwrap_or(RAW_DAYS).max(1);
             let before = (now - raw_days * 86400).min(done_until);
             prune(db, "mount_samples WHERE ts < FROM_UNIXTIME(?)", before).await?;
             prune(db, "server_samples WHERE ts < FROM_UNIXTIME(?)", before).await?;
         }
         if size == LEVELS[1] {
-            let days = setting(db, "five_minute_days").await?.unwrap_or(90).max(1);
+            let days = setting(db, "five_minute_days").await?.unwrap_or(FIVE_MINUTE_DAYS).max(1);
             let before = (now - days * 86400).min(done_until);
             for table in ["mount_rollups", "server_rollups"] {
                 let what = format!("{table} WHERE bucket_s = 300 AND start < FROM_UNIXTIME(?)");

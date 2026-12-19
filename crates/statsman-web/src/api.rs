@@ -3,6 +3,7 @@
 
 use crate::App;
 use crate::auth::{self, User};
+use crate::settings;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -52,10 +53,10 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult = Result<Json<Value>, ApiError>;
+pub type ApiResult = Result<Json<Value>, ApiError>;
 
 /// Problems the user can fix, as opposed to database trouble.
-fn bad(e: anyhow::Error) -> ApiError {
+pub fn bad(e: anyhow::Error) -> ApiError {
     if e.downcast_ref::<sqlx::Error>().is_some() {
         ApiError::Internal(e)
     } else {
@@ -82,7 +83,12 @@ fn routes() -> Router<App> {
         .route("/overview", get(overview))
         .route("/collector", post(set_collector))
         .route("/servers", post(add_server))
-        .route("/servers/{id}", patch(change_server))
+        .route("/servers/{id}", patch(change_server).delete(delete_server))
+        .route("/settings", get(settings::get).put(settings::put))
+        .route("/restart", post(settings::restart))
+        .route("/users", get(settings::users).post(settings::set_user))
+        .route("/users/{name}", delete(settings::remove_user))
+        .route("/templates", get(settings::templates))
         .route("/servers/{id}/history", get(server_history))
         .route("/mounts/{id}/history", get(mount_history))
         .route("/mounts/{id}/songs", get(songs))
@@ -90,8 +96,8 @@ fn routes() -> Router<App> {
         .route("/listeners", get(listeners))
         .route("/rules", get(rules).post(add_rule))
         .route("/rules/{id}", delete(remove_rule))
-        .route("/uploads", get(uploads))
-        .route("/uploads/{id}", patch(change_upload))
+        .route("/uploads", get(uploads).post(settings::add_upload))
+        .route("/uploads/{id}", patch(change_upload).delete(settings::remove_upload))
         .route("/uploads/{id}/preview", get(preview))
         .route("/events", get(events))
         .route("/wait", get(wait))
@@ -275,6 +281,12 @@ async fn change_server(
     if let Some(enabled) = c.enabled {
         db::set_enabled(&app.db, id, enabled).await?;
     }
+    app.updates.send_modify(|n| *n += 1);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_server(State(app): State<App>, Path(id): Path<u32>) -> ApiResult {
+    db::delete_server(&app.db, id).await.map_err(bad)?;
     app.updates.send_modify(|n| *n += 1);
     Ok(Json(json!({ "ok": true })))
 }
@@ -527,8 +539,6 @@ async fn remove_rule(State(app): State<App>, Path(id): Path<u32>) -> ApiResult {
     Ok(Json(json!({ "ok": true })))
 }
 
-/// New uploads can only be added on the command line: they write files with
-/// your ssh keys, which a stolen web login must not be able to do.
 async fn uploads(State(app): State<App>) -> ApiResult {
     let rows: Vec<Value> = publish::list(&app.db)
         .await?

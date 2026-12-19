@@ -8,6 +8,7 @@
 #
 #   scripts/build-macos.sh                 full build
 #   scripts/build-macos.sh --no-notarize   signed only, nothing is sent to Apple
+#   scripts/build-macos.sh --notarize-only send the installers already built
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -35,6 +36,7 @@ PKG_ID=$(identity Installer)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+build() {
 echo "== Building $NAME $VERSION"
 cargo build --release --locked -p statsmand
 (cd crates/statsman-app && cargo tauri build --bundles app -- --locked)
@@ -87,6 +89,9 @@ ditto "$APP" "$WORK/dmg/$NAME.app"
 ln -s /Applications "$WORK/dmg/Applications"
 hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$WORK/dmg" -format UDZO "$DMG"
 codesign --force --timestamp --sign "$APP_ID" "$DMG"
+}
+
+[[ "${1:-}" == "--notarize-only" ]] || build
 
 if [[ "${1:-}" == "--no-notarize" ]]; then
     echo "Signed, NOT notarized:"; ls -lh "$PKG" "$DMG"; exit 0

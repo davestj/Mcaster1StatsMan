@@ -41,10 +41,25 @@ function table(target, columns, rows, empty, rowClass = () => '') {
   if (!rows.length) target.tBodies[0].append(el('tr', {}, el('td', { colSpan: columns.length, className: 'muted', textContent: empty })));
 }
 
+// Asks before something that can't be undone, or shows a problem.
+function ask(title, text, action) {
+  const dialog = $('#ask');
+  dialog.querySelector('h2').textContent = title;
+  dialog.querySelector('p').textContent = text;
+  dialog.querySelector('[value=yes]').textContent = action ?? '';
+  dialog.querySelector('[value=yes]').hidden = !action;
+  dialog.querySelector('[value=no]').textContent = action ? 'Cancel' : 'Close';
+  dialog.returnValue = 'no';
+  dialog.showModal();
+  return new Promise(done => dialog.addEventListener('close', () => done(dialog.returnValue === 'yes'), { once: true }));
+}
+const showProblem = problem => ask('That did not work', problem.message);
+
 // ---- login ----
 
 function showLogin() {
   watching++;
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   $('#app').hidden = true;
   $('#login').hidden = false;
   $('#login [name=username]').focus();
@@ -122,7 +137,8 @@ function render() {
     ['Listener IPs', s => s.type === 'steamcast' ? 'Not available' : s.admin_user ? 'Collected' : 'Needs admin login'],
     ['Last answer', s => when(s.last_ok), 'nowrap'],
     ['', s => el('button', { textContent: 'Edit', onclick: () => openServerForm(s) }), 'nowrap'],
-    ['', s => el('button', { textContent: s.enabled ? 'Disable' : 'Enable', onclick: () => change(`/servers/${s.id}`, 'PATCH', { enabled: !s.enabled }) })],
+    ['', s => el('button', { textContent: s.enabled ? 'Disable' : 'Enable', onclick: () => change(`/servers/${s.id}`, 'PATCH', { enabled: !s.enabled }) }), 'nowrap'],
+    ['', s => el('button', { textContent: 'Delete', onclick: () => deleteServer(s) }), 'nowrap'],
   ], state.servers, 'No servers yet. Add one to start collecting.', isSelected('servers'));
 
   const many = state.servers.length > 1;
@@ -140,12 +156,30 @@ function render() {
   ], mounts, 'No mounts seen yet.', isSelected('mounts'));
 }
 
+async function deleteServer(server) {
+  const sure = await ask(`Delete ${server.name}?`,
+    `This permanently deletes all its history: samples, songs, listener sessions and events. Uploads, bans and reserved slots set only for this server go too.\n\nTo stop collecting but keep the history, use Disable instead.`,
+    'Delete server and history');
+  if (!sure) return;
+  if (editing?.id === server.id) serverForm.hidden = true;
+  if (selected && (selected.kind === 'servers' ? selected.id === server.id : server.mounts.some(m => m.id === selected.id))) clearSelection();
+  await change(`/servers/${server.id}`, 'DELETE');
+}
+
+function clearSelection() {
+  selected = null;
+  historyRequest++;
+  historyLoaded = 0;
+  $('#history-title').textContent = 'History';
+  for (const part of ['#charts', '#details', '#songs']) $(part).replaceChildren();
+}
+
 async function change(path, method, body) {
   try {
     await api(path, { method, body });
     await refresh();
   } catch (problem) {
-    alert(problem.message);
+    showProblem(problem);
   }
 }
 
@@ -360,13 +394,51 @@ onSubmit($('#rule-form'), async form => {
   await loadRules();
 });
 
+async function fillUploadForm() {
+  const { template, server_id } = $('#upload-form').elements;
+  const chosen = [template.value, server_id.value];
+  const list = await api('/templates');
+  template.replaceChildren(...list.map(t => new Option(`${t.name}: ${t.purpose}`, t.name)), new Option('Database backup', ''));
+  server_id.replaceChildren(new Option('All servers', ''), ...state.servers.map(s => new Option(s.name, s.id)));
+  if (chosen[0] || template.dataset.filled) template.value = chosen[0];
+  template.dataset.filled = 'yes';
+  server_id.value = chosen[1];
+}
+
+// Backups go to a folder, cover everything, and run much less often.
+$('#upload-form').elements.template.addEventListener('change', e => {
+  const { target, server_id, every } = $('#upload-form').elements;
+  const backup = e.target.value === '';
+  target.placeholder = backup ? 'host:/backup/folder' : 'host:/path/stats.html';
+  server_id.closest('label').hidden = backup;
+  every.value = backup ? 1440 : 5;
+});
+
+onSubmit($('#upload-form'), async form => {
+  const backup = form.template === '';
+  await api('/uploads', { method: 'POST', body: {
+    name: form.name, target: form.target, method: form.method, interval_s: Number(form.every) * 60,
+    template: backup ? null : form.template,
+    server_id: backup || !form.server_id ? null : Number(form.server_id),
+  } });
+  $('#upload-form').elements.name.value = '';
+  $('#upload-form').elements.target.value = '';
+  await loadUploads();
+});
+
+async function deleteUpload(upload) {
+  if (!await ask(`Delete ${upload.name}?`, 'It will not be sent any more. Files already sent stay where they are.', 'Delete upload')) return;
+  await api(`/uploads/${upload.id}`, { method: 'DELETE' }).catch(showProblem);
+  await loadUploads();
+}
+
 async function loadUploads() {
   const update = (u, body) => async () => {
     try {
       await api(`/uploads/${u.id}`, { method: 'PATCH', body });
       await loadUploads();
     } catch (problem) {
-      alert(problem.message);
+      showProblem(problem);
     }
   };
   table($('#upload-list'), [
@@ -385,6 +457,7 @@ async function loadUploads() {
     ['Last sent', u => when(u.last_ok), 'nowrap'],
     ['', u => u.enabled ? el('button', { textContent: 'Send now', onclick: update(u, { run_now: true }) }) : '', 'nowrap'],
     ['', u => el('button', { textContent: u.enabled ? 'Disable' : 'Enable', onclick: update(u, { enabled: !u.enabled }) }), 'nowrap'],
+    ['', u => el('button', { textContent: 'Delete', onclick: () => deleteUpload(u) }), 'nowrap'],
   ], await api('/uploads'), 'No uploads yet.');
 }
 
@@ -400,10 +473,99 @@ async function loadEvents() {
 function showView(view) {
   for (const b of $('nav').children) b.dataset.view === view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   for (const m of document.querySelectorAll('main')) m.hidden = m.id !== view;
-  ({ listeners: searchListeners, access: loadRules, uploads: loadUploads, log: loadEvents })[view]?.();
+  ({ listeners: searchListeners, access: loadRules, uploads: () => { fillUploadForm(); loadUploads(); }, log: loadEvents })[view]?.();
 }
 
 $('nav').addEventListener('click', e => { if (e.target.dataset.view) showView(e.target.dataset.view); });
+
+// ---- settings ----
+
+const settingsForm = $('#settings-form');
+
+$('#open-settings').addEventListener('click', async () => {
+  try {
+    const { file, settings: s } = await api('/settings');
+    const values = {
+      web_enabled: s.web.enabled, web_remote: s.web.remote ? 'yes' : 'no', web_port: s.web.port,
+      web_names: s.web.names.join(', '), web_cert: s.web.cert, web_key: s.web.key,
+      db_host: s.database.host, db_port: s.database.port, db_socket: s.database.socket,
+      db_user: s.database.user, db_password: '', db_no_password: !s.database.has_password, db_name: s.database.name,
+      raw_days: s.raw_days, five_minute_days: s.five_minute_days, ssh_config: s.ssh_config,
+    };
+    for (const [name, value] of Object.entries(values)) {
+      const field = settingsForm.elements[name];
+      if (field.type === 'checkbox') field.checked = value; else field.value = value;
+    }
+    settingsForm.elements.db_password.placeholder = s.database.has_password ? 'unchanged' : '';
+    updatePasswordField();
+    settingsForm.querySelector('.error').textContent = '';
+    $('#settings-file').textContent = file;
+    $('#version').textContent = state.version;
+    $('#settings-saved').textContent = '';
+    $('#restart').hidden = true;
+    await loadUsers();
+    $('#settings').showModal();
+    $('#settings').scrollTop = 0;
+  } catch (problem) {
+    showProblem(problem);
+  }
+});
+$('#close-settings').addEventListener('click', () => $('#settings').close());
+
+function updatePasswordField() {
+  const { db_password, db_no_password } = settingsForm.elements;
+  db_password.disabled = db_no_password.checked;
+  if (db_no_password.checked) db_password.value = '';
+}
+settingsForm.elements.db_no_password.addEventListener('change', updatePasswordField);
+
+onSubmit(settingsForm, async f => {
+  $('#settings-saved').textContent = '';
+  const database = { host: f.db_host, port: Number(f.db_port), socket: f.db_socket, user: f.db_user, name: f.db_name };
+  // Left out means: keep the password as it is.
+  if (f.db_no_password) database.password = '';
+  else if (f.db_password) database.password = f.db_password;
+  const { restart } = await api('/settings', { method: 'PUT', body: {
+    database,
+    web: {
+      enabled: Boolean(f.web_enabled), remote: f.web_remote === 'yes', port: Number(f.web_port),
+      names: f.web_names.split(',').map(n => n.trim()).filter(Boolean), cert: f.web_cert, key: f.web_key,
+    },
+    ssh_config: f.ssh_config, raw_days: Number(f.raw_days), five_minute_days: Number(f.five_minute_days),
+  } });
+  $('#settings-saved').textContent = restart ? 'Saved. Restart StatsMan to use the changes.' : 'Saved.';
+  $('#restart').hidden = !restart;
+});
+
+$('#restart').addEventListener('click', async () => {
+  $('#restart').hidden = true;
+  await api('/restart', { method: 'POST', body: {} }).catch(showProblem);
+  const { web_enabled, web_port } = settingsForm.elements;
+  const moved = location.protocol === 'https:' && (!web_enabled.checked || (location.port || '443') !== web_port.value);
+  $('#settings-saved').textContent = !moved ? 'Restarting…'
+    : web_enabled.checked ? `Restarting. Open https://${location.hostname}:${web_port.value} in a few seconds.`
+    : 'Restarting. The web interface will be off.';
+  if (!moved) setTimeout(() => $('#settings').close(), 1500);
+});
+
+async function loadUsers() {
+  table($('#users'), [
+    ['User', name => name],
+    ['', name => el('button', { type: 'button', textContent: 'Remove', onclick: () => removeUser(name) }), 'num'],
+  ], await api('/users'), 'Nobody can log in to the web interface yet.');
+}
+
+async function removeUser(name) {
+  if (!await ask(`Remove ${name}?`, 'They are logged out of the web interface at once.', 'Remove')) return;
+  await api(`/users/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(showProblem);
+  await loadUsers();
+}
+
+onSubmit($('#user-form'), async form => {
+  await api('/users', { method: 'POST', body: form });
+  $('#user-form').reset();
+  await loadUsers();
+});
 
 // ---- live updates ----
 

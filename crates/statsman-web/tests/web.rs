@@ -40,6 +40,7 @@ impl Site {
             },
             db,
             vault: Vault::open(&dir.join("k.key")).unwrap(),
+            config_path: dir.join("s.toml"),
             updates: Default::default(),
             logins: Default::default(),
         };
@@ -126,6 +127,16 @@ async fn nothing_works_without_login() {
             (Method::GET, "/report"),
             (Method::GET, "/events"),
             (Method::GET, "/uploads"),
+            (Method::POST, "/uploads"),
+            (Method::DELETE, "/uploads/1"),
+            (Method::DELETE, "/servers/1"),
+            (Method::GET, "/settings"),
+            (Method::PUT, "/settings"),
+            (Method::POST, "/restart"),
+            (Method::GET, "/users"),
+            (Method::POST, "/users"),
+            (Method::DELETE, "/users/dave"),
+            (Method::GET, "/templates"),
             (Method::GET, "/rules"),
             (Method::POST, "/rules"),
             (Method::DELETE, "/rules/1"),
@@ -302,8 +313,15 @@ async fn logged_in_api() {
     };
     publish::add(&site.app.db, &site.app.publisher.templates(), new).await.unwrap();
     assert_eq!(site.get(&cookie, "/uploads").await[0]["target"], json!("web1:/x/index.html"));
-    let refused = post("/uploads", json!({ "name": "x", "target": "h:/x" })).await.0;
-    assert_eq!(refused, StatusCode::METHOD_NOT_ALLOWED);
+    let backup = json!({ "name": "nightly", "template": null, "server_id": null, "method": "scp",
+                         "target": "web1:/backups", "interval_s": 86400 });
+    assert_eq!(post("/uploads", backup).await.0, StatusCode::OK);
+    let wrong = json!({ "name": "x", "template": null, "server_id": null, "method": "ftp",
+                        "target": "web1:/b", "interval_s": 86400 });
+    assert_eq!(post("/uploads", wrong).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(site.get(&cookie, "/uploads").await[0]["kind"], json!("backup"));
+    assert_eq!(site.call(&cookie, Method::DELETE, "/uploads/2", None).await.0, StatusCode::OK);
+    assert_eq!(site.get(&cookie, "/templates").await[0]["name"], json!("page.html"));
     sqlx::query("UPDATE uploads SET last_run_at = UTC_TIMESTAMP()")
         .execute(&site.app.db)
         .await
@@ -335,4 +353,119 @@ async fn logged_in_api() {
     assert!(after["now"].as_u64().unwrap() > now);
     assert!((600..3000).contains(&started.elapsed().as_millis()), "{:?}", started.elapsed());
     assert!(!db::collector_running(&site.app.db).await.unwrap());
+}
+
+#[tokio::test]
+async fn settings_users_and_deleting() {
+    let Some(site) = Site::start("settings").await else { return };
+    let cookie = site.cookie().await;
+    let call = |method, path: &'static str, body| site.call(&cookie, method, path, body);
+
+    // Settings are read from and written to the file.
+    let file = site.app.config_path.clone();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut config = site.app.publisher.config.clone();
+    config.database.password = "db-secret".into();
+    config.create(&file).unwrap();
+    let before = site.get(&cookie, "/settings").await;
+    assert!(!before.to_string().contains("db-secret"));
+    assert_eq!(before["settings"]["database"]["has_password"], json!(true));
+    let mut s = before["settings"].clone();
+    s["raw_days"] = json!(30);
+    let (status, body) = call(Method::PUT, "/settings", Some(s.clone())).await;
+    assert_eq!((status, &body["restart"]), (StatusCode::OK, &json!(false)), "{body}");
+    assert_eq!(db::setting(&site.app.db, "raw_days").await.unwrap(), Some(30));
+
+    s["web"]["remote"] = json!(true);
+    s["web"]["names"] = json!(["stats.example.com", " "]);
+    s["ssh_config"] = json!("/x/ssh");
+    let (status, body) = call(Method::PUT, "/settings", Some(s.clone())).await;
+    assert_eq!((status, &body["restart"]), (StatusCode::OK, &json!(true)), "{body}");
+    let saved = Config::load(&file).unwrap();
+    assert!(saved.web.listen.ip().is_unspecified());
+    assert_eq!(saved.web.names, ["stats.example.com"]);
+    assert_eq!(saved.database.password, "db-secret", "unchanged when not sent");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    // Anything StatsMan could not start with is refused and not saved.
+    let bad = |change: fn(&mut Value)| {
+        let mut s = s.clone();
+        change(&mut s);
+        call(Method::PUT, "/settings", Some(s))
+    };
+    for (what, result) in [
+        ("days", bad(|s| s["raw_days"] = json!(0)).await),
+        ("cert", bad(|s| s["web"]["cert"] = json!("/no/such.pem")).await),
+        (
+            "cert files",
+            bad(|s| {
+                s["web"]["cert"] = json!("/no/such.pem");
+                s["web"]["key"] = json!("/no/such.key");
+            })
+            .await,
+        ),
+        ("name", bad(|s| s["database"]["name"] = json!("x`y")).await),
+        ("socket", bad(|s| s["database"]["socket"] = json!("/no/such.sock")).await),
+    ] {
+        assert_eq!(result.0, StatusCode::BAD_REQUEST, "{what}: {}", result.1);
+    }
+    assert_eq!(Config::load(&file).unwrap().to_text().unwrap(), saved.to_text().unwrap());
+
+    // Another database is created at once, so the restart can use it.
+    let name = format!("{}_moved", site.app.publisher.config.database.name);
+    s["database"]["name"] = json!(name);
+    s["database"]["password"] = json!("");
+    assert_eq!(call(Method::PUT, "/settings", Some(s)).await.0, StatusCode::OK);
+    let moved = db::connect(&Config::load(&file).unwrap().database).await.unwrap();
+    assert_eq!(db::setting(&moved, "raw_days").await.unwrap(), Some(30));
+    let count = db::restart_count(&site.app.db).await.unwrap();
+    assert_eq!(call(Method::POST, "/restart", Some(json!({}))).await.0, StatusCode::OK);
+    assert_eq!(db::restart_count(&site.app.db).await.unwrap(), count + 1);
+
+    // Web logins.
+    let eve = |password| Some(json!({ "name": "eve", "password": password }));
+    assert_eq!(call(Method::POST, "/users", eve("short")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(Method::POST, "/users", eve("long enough")).await.0, StatusCode::OK);
+    assert_eq!(site.get(&cookie, "/users").await, json!(["dave", "eve"]));
+    assert_eq!(call(Method::DELETE, "/users/eve", None).await.0, StatusCode::OK);
+    assert_eq!(call(Method::DELETE, "/users/eve", None).await.0, StatusCode::BAD_REQUEST);
+
+    // Deleting one server removes all of its data and nothing of the other.
+    for name in ["gone", "kept"] {
+        let body = json!({ "name": name, "url": format!("{name}.example.com"), "interval_s": 30 });
+        assert_eq!(call(Method::POST, "/servers", Some(body)).await.0, StatusCode::OK);
+    }
+    sqlx::raw_sql(
+        "INSERT INTO mounts (server_id, mount, icy2) VALUES (1, '/a', '{}'), (2, '/a', '{}');
+         INSERT INTO mount_samples (mount_id, ts)
+           SELECT m.id, '2026-01-01' + INTERVAL seq SECOND FROM seq_1_to_6000 JOIN mounts m;
+         INSERT INTO server_samples (server_id, ts, up) VALUES (1, NOW(3), 1), (2, NOW(3), 1);
+         INSERT INTO song_history (mount_id, title, started_at) VALUES (1, 'x', NOW()), (2, 'x', NOW());
+         INSERT INTO events (server_id, ts, kind, message) VALUES (1, NOW(3), 'x', ''), (2, NOW(3), 'x', '');
+         INSERT INTO ip_rules (kind, address, server_id) VALUES ('ban', '1.2.3.4', 1), ('ban', '1.2.3.5', NULL);",
+    )
+    .execute(&site.app.db)
+    .await
+    .unwrap();
+    assert_eq!(call(Method::DELETE, "/servers/1", None).await.0, StatusCode::OK);
+    assert_eq!(call(Method::DELETE, "/servers/1", None).await.0, StatusCode::BAD_REQUEST);
+    for (table, left) in [
+        ("servers", 1),
+        ("mounts", 1),
+        ("mount_samples", 6000),
+        ("server_samples", 1),
+        ("song_history", 1),
+        ("events", 1),
+        ("ip_rules", 1),
+    ] {
+        let sql = format!("SELECT COUNT(*) FROM {table}");
+        let n: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&site.app.db).await.unwrap();
+        assert_eq!(n, left, "{table}");
+    }
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

@@ -12,6 +12,14 @@ const DAY: Duration = Duration::from_secs(86400);
 const VALID_DAYS: i64 = 820;
 const RENEW_AFTER: Duration = Duration::from_secs(400 * 86400);
 
+/// Checks that these files can be used together.
+pub async fn check(cert: &Path, key: &Path) -> Result<()> {
+    RustlsConfig::from_pem_file(cert, key)
+        .await
+        .with_context(|| format!("cannot use certificate {}", cert.display()))?;
+    Ok(())
+}
+
 pub async fn load(config: &Web, data_dir: &Path) -> Result<RustlsConfig> {
     let (cert, key) = match (&config.cert, &config.key) {
         (Some(cert), Some(key)) => (cert.clone(), key.clone()),

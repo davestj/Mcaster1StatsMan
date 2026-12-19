@@ -281,6 +281,49 @@ pub async fn set_admin(
     Ok(())
 }
 
+pub async fn setting(db: &MySqlPool, name: &str) -> sqlx::Result<Option<i64>> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE name = ?")
+        .bind(name)
+        .fetch_optional(db)
+        .await?;
+    Ok(value.and_then(|v| v.parse().ok()))
+}
+
+pub async fn set_setting(db: &MySqlPool, name: &str, value: i64) -> sqlx::Result<()> {
+    sqlx::query("REPLACE INTO settings (name, value) VALUES (?, ?)")
+        .bind(name)
+        .bind(value.to_string())
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+/// Goes up when someone asks StatsMan to restart. The app and the background
+/// service both watch it, because either may be the one that has to restart.
+pub async fn restart_count(db: &MySqlPool) -> sqlx::Result<i64> {
+    Ok(setting(db, "restart_count").await?.unwrap_or(0))
+}
+
+pub async fn request_restart(db: &MySqlPool) -> sqlx::Result<()> {
+    set_setting(db, "restart_count", restart_count(db).await? + 1).await
+}
+
+/// Deletes a server with everything collected from it, and the uploads, bans
+/// and reserved slots that were only for this server.
+pub async fn delete_server(db: &MySqlPool, id: u32) -> Result<()> {
+    // Samples first and in batches: one huge delete would block collecting.
+    for sql in [
+        "DELETE FROM mount_samples WHERE mount_id IN
+           (SELECT id FROM mounts WHERE server_id = ?) LIMIT 5000",
+        "DELETE FROM server_samples WHERE server_id = ? LIMIT 5000",
+    ] {
+        while sqlx::query(sql).bind(id).execute(db).await?.rows_affected() == 5000 {}
+    }
+    let done = sqlx::query("DELETE FROM servers WHERE id = ?").bind(id).execute(db).await?;
+    ensure!(done.rows_affected() == 1, "there is no such server");
+    Ok(())
+}
+
 pub async fn collector_running(db: &MySqlPool) -> sqlx::Result<bool> {
     let state: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE name = 'collector_state'")

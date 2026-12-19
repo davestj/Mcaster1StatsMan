@@ -12,7 +12,7 @@ use statsman_core::db::{self, NewServer, ServerType};
 use statsman_core::dnas::{Client, normalize_url};
 use statsman_core::publish::Publisher;
 use statsman_core::rules;
-use statsman_web::engine;
+use statsman_web::engine::{self, End};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -112,6 +112,13 @@ enum ServerCommand {
     /// Set where the server reads banned addresses (DNAS and Icecast2):
     /// host:/path/file, or /path/file on this computer. "" turns it off
     SetBanFile { server: String, target: String },
+    /// Delete a server and everything collected from it
+    Delete {
+        server: String,
+        /// Confirm that its history may be deleted for good
+        #[arg(long)]
+        delete_history: bool,
+    },
     /// Turn polling on for one server
     Enable { server: String },
     /// Turn polling off for one server, keeping its history
@@ -220,10 +227,13 @@ async fn run_command() -> Result<()> {
                 vault,
                 publisher,
                 updates,
+                config_path: path.clone(),
                 logins: Default::default(),
             };
             let lock = Lock::acquire(&app.db).await?;
-            engine::run(app, &config.web, lock, shutdown_signal()?).await?;
+            if engine::run(app, &config.web, lock, shutdown_signal()?).await? == End::Restart {
+                return restart();
+            }
         }
         Command::Once => {
             once(Collector { db: pool, vault, client: Client::new()?, updates }).await?;
@@ -254,6 +264,20 @@ async fn run_command() -> Result<()> {
         Command::Status => status(&pool).await?,
     }
     Ok(())
+}
+
+/// Starts this program again with the same arguments, to use new settings.
+fn restart() -> Result<()> {
+    let mut again = std::process::Command::new(std::env::current_exe()?);
+    again.args(std::env::args_os().skip(1));
+    tracing::info!("restarting with new settings");
+    #[cfg(unix)]
+    return Err(std::os::unix::process::CommandExt::exec(&mut again).into());
+    #[cfg(not(unix))]
+    {
+        again.spawn()?;
+        Ok(())
+    }
 }
 
 /// Completes on Ctrl-C, and on Unix also on SIGTERM (launchd, systemd).
@@ -334,6 +358,16 @@ async fn server(pool: &sqlx::MySqlPool, vault: &Vault, command: ServerCommand) -
             let server = db::find_server(pool, &server).await?;
             db::set_ban_file(pool, &server, &target).await?;
             println!("ban file saved for {}", server.name);
+        }
+        ServerCommand::Delete { server, delete_history } => {
+            let server = db::find_server(pool, &server).await?;
+            ensure!(
+                delete_history,
+                "this deletes all history of {} for good; add --delete-history if you are sure",
+                server.name
+            );
+            db::delete_server(pool, server.id).await?;
+            println!("deleted {}", server.name);
         }
         ServerCommand::Enable { server } => set_enabled(pool, &server, true).await?,
         ServerCommand::Disable { server } => set_enabled(pool, &server, false).await?,

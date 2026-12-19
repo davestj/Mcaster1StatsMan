@@ -37,6 +37,11 @@ impl Display for Tray {
         let _ = self.icon.set_title(Some(s.listeners.to_string()));
     }
 
+    fn restart(&self) {
+        tracing::info!("restarting with new settings");
+        self.app.request_restart();
+    }
+
     fn alert(&self, title: &str, body: &str) {
         tracing::info!("alert: {title}: {body}");
         if let Err(e) = self.app.notification().builder().title(title).body(body).show() {

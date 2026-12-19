@@ -1,7 +1,7 @@
 # Mcaster1StatsMan - Streaming Server Statistics Manager
 
 [![License: GPL v2+](https://img.shields.io/badge/License-GPL_v2+-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.1.0--beta-brightgreen.svg)](https://github.com/davestj/Mcaster1StatsMan/releases)
+[![Version](https://img.shields.io/badge/version-0.2.0--beta-brightgreen.svg)](https://github.com/davestj/Mcaster1StatsMan/releases)
 [![Last Commit](https://img.shields.io/github/last-commit/davestj/Mcaster1StatsMan)](https://github.com/davestj/Mcaster1StatsMan/commits)
 [![Language: Rust](https://img.shields.io/badge/language-Rust-b7410e.svg)](https://www.rust-lang.org/)
 [![Desktop: Tauri 2](https://img.shields.io/badge/desktop-Tauri_2-24C8DB.svg)](https://tauri.app/)
@@ -151,6 +151,9 @@ Add servers with **Add server** on the Overview screen, or with `statsmand serve
 Mcaster1DNAS is tested against live servers. The others are built from their documentation and
 source code, and tested against simulated servers only. Reports from real ones are welcome.
 
+**Disable** pauses a server and keeps its history. **Delete** removes the server and everything
+collected from it for good (`statsmand server delete "My DNAS" --delete-history`).
+
 ### 🚫 Bans and Reserved Slots
 
 Use the **Bans** screen, the buttons in the listener list, or:
@@ -181,6 +184,8 @@ file, banned listeners are kicked each time they are seen, but can reconnect.
 StatsMan fills in a template and sends it to your website on a schedule. It uses the system's
 `sftp` or `scp`, so keys and host aliases from `~/.ssh/config` work and no passwords are stored.
 Connect to a new host once with `ssh` first; unknown hosts are refused.
+
+Add pages and backups on the **Uploads** screen, or:
 
 ```bash
 statsmand template list
@@ -242,8 +247,12 @@ One file per weekday is kept. Backups contain listener IPs, so web folders are r
 
 ## ⚙️ Configuration
 
-The config file only holds the database connection and web address. Servers and everything else are
-stored in MariaDB. On macOS it is in `~/Library/Application Support/com.Mcaster1.StatsMan/`.
+Open **Settings** in the app or web page to change the web interface, database connection, history
+limits, SSH config and web logins. Settings are checked before they are saved, and some need a
+restart, which the dialog offers.
+
+The config file only holds the database connection and web address, and can also be edited by hand.
+Servers and everything else are stored in MariaDB. On macOS it is in `~/Library/Application Support/com.Mcaster1.StatsMan/`.
 
 ```toml
 [database]
@@ -297,7 +306,11 @@ password. They also start a private SSH server on this computer.
 
 ### Versions
 
-Change `VERSION.txt` and `version` in `Cargo.toml` together; a test checks that they match.
+Every build with changes gets a new version:
+
+```bash
+scripts/version-bump.sh minor     # new features; use patch for fixes
+```
 
 ### Contributing
 
@@ -352,11 +365,12 @@ any later version - see [LICENSE](LICENSE). It comes with no warranty.
 
 ## 🌟 Roadmap
 
-### Current Version (0.1.0-beta)
+### Current Version (0.2.0-beta)
 ✅ Mcaster1DNAS, Icecast2, SHOUTcast v2 and Steamcast stats  
 ✅ MariaDB storage with automatic summaries and cleanup  
 ✅ HTTPS web interface with logins and live updates  
 ✅ Desktop app with tray icon and alerts  
+✅ Settings dialog, and adding, editing and deleting servers  
 ✅ Background service on macOS  
 ✅ Listener sessions, IP bans and kicks  
 ✅ Website templates and backups over SFTP and SCP  

@@ -7,7 +7,8 @@ use statsman_core::config::Config;
 use statsman_core::crypto::Vault;
 use statsman_core::db::{self, ServerStatus};
 use statsman_core::publish::Publisher;
-use statsman_web::{App, engine};
+use statsman_web::App;
+use statsman_web::engine::{self, End};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,6 +36,8 @@ pub struct Summary {
 pub trait Display: Clone + Send + 'static {
     fn summary(&self, summary: Summary);
     fn alert(&self, title: &str, body: &str);
+    /// Start the app again to use new settings.
+    fn restart(&self);
 }
 
 #[derive(Clone)]
@@ -89,6 +92,7 @@ async fn open(path: &Path) -> Result<(App, Config)> {
             updates: updates.clone(),
         },
         updates,
+        config_path: path.to_path_buf(),
         logins: Default::default(),
     };
     Ok((app, config))
@@ -101,12 +105,19 @@ async fn collect(app: App, config: Config, quit: watch::Receiver<bool>) {
         match Lock::try_acquire(&app.db).await {
             Ok(Some(lock)) => {
                 said = false;
+                let quit_again = quit.clone();
                 let mut quit = quit.clone();
                 let stop = async move {
                     let _ = quit.wait_for(|q| *q).await;
                 };
-                if let Err(e) = engine::run(app.clone(), &config.web, lock, stop).await {
-                    warn!("collector ended, will restart: {e:#}");
+                match engine::run(app.clone(), &config.web, lock, stop).await {
+                    // follow() is about to restart the whole app.
+                    Ok(End::Restart) => {
+                        let mut quit = quit_again;
+                        let _ = quit.wait_for(|q| *q).await;
+                    }
+                    Ok(End::Stopped) => {}
+                    Err(e) => warn!("collector ended, will restart: {e:#}"),
                 }
             }
             Ok(None) if !said => {
@@ -125,7 +136,13 @@ async fn collect(app: App, config: Config, quit: watch::Receiver<bool>) {
 async fn follow(app: App, display: impl Display) {
     let mut seen = String::new();
     let mut last_event = None;
+    let mut restarts = None;
     loop {
+        if let Ok(now) = db::restart_count(&app.db).await
+            && *restarts.get_or_insert(now) != now
+        {
+            return display.restart();
+        }
         match look(&app, &mut last_event, &display).await {
             Ok((summary, state)) => {
                 if state != seen {

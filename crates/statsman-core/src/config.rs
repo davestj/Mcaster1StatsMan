@@ -90,21 +90,39 @@ impl Config {
         })?;
         let config: Self =
             toml::from_str(&text).with_context(|| format!("bad config in {}", path.display()))?;
-        let name = &config.database.name;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let name = &self.database.name;
         ensure!(
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
             "database name may only contain letters, digits and _"
         );
         ensure!(
-            config.web.cert.is_some() == config.web.key.is_some(),
-            "set both web.cert and web.key, or neither"
+            self.web.cert.is_some() == self.web.key.is_some(),
+            "set both the certificate and its key, or neither"
         );
-        Ok(config)
+        Ok(())
+    }
+
+    /// Replaces the file in one step, so a crash can't leave half of it.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        let new = path.with_extension("toml.new");
+        let _ = std::fs::remove_file(&new);
+        self.create(&new)?;
+        std::fs::rename(&new, path).with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// Writes a new file readable only by the current user. Never overwrites.
     pub fn create(&self, path: &Path) -> Result<()> {
-        write_private_new(path, toml::to_string_pretty(self)?.as_bytes())
+        write_private_new(path, self.to_text()?.as_bytes())
+    }
+
+    pub fn to_text(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(self)?)
     }
 }
 

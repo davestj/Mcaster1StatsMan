@@ -30,6 +30,7 @@
     <span class="grow"></span>
     <span id="live" class="muted"></span>
     <button id="collect"></button>
+    <button id="open-settings">Settings</button>
     <button id="logout">Log out</button>
   </header>
 
@@ -114,7 +115,17 @@
   <main id="uploads" hidden>
     <section>
       <h2>Uploads</h2>
-      <p class="muted">For safety, uploads can only be added on the command line: statsmand upload --help</p>
+      <form id="upload-form" class="row">
+        <label>Name <input name="name" required maxlength="100"></label>
+        <label>Send <select name="template"></select></label>
+        <label>To <input name="target" required size="36" placeholder="host:/path/stats.html"></label>
+        <label>Server <select name="server_id"></select></label>
+        <label><span>Every (minutes)</span> <input name="every" type="number" min="1" value="5" required></label>
+        <label>Method <select name="method"><option value="sftp">SFTP</option><option value="scp">SCP</option></select></label>
+        <button class="primary">Add</button>
+        <p class="muted hint">The host can be a name from ~/.ssh/config. Leave it out to save on this computer.</p>
+        <p class="error" role="alert"></p>
+      </form>
       <div class="scroll"><table id="upload-list"></table></div>
     </section>
   </main>
@@ -123,5 +134,80 @@
     <section><h2>Events</h2><div class="scroll"><table id="events"></table></div></section>
   </main>
 </div>
+
+<dialog id="ask">
+  <form method="dialog">
+    <h2></h2>
+    <p></p>
+    <div class="row end"><button value="no">Cancel</button><button value="yes" class="danger"></button></div>
+  </form>
+</dialog>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="row"><h2 id="settings-title">Settings</h2><span class="grow"></span><button type="button" id="close-settings">Close</button></div>
+  <form id="settings-form">
+    <fieldset>
+      <legend>Web interface</legend>
+      <label class="check"><input type="checkbox" name="web_enabled"> Show StatsMan in web browsers</label>
+      <div class="row">
+        <label>Who can open it
+          <select name="web_remote"><option value="no">This computer only</option><option value="yes">Any computer on the network</option></select>
+        </label>
+        <label>Port <input name="web_port" type="number" min="1" max="65535" required></label>
+        <label class="wide">Extra host names for the automatic certificate <input name="web_names" placeholder="stats.example.com, 192.0.2.10"></label>
+      </div>
+      <div class="row">
+        <label class="wide">Own certificate file (PEM) <input name="web_cert" placeholder="automatic"></label>
+        <label class="wide">Its key file (PEM) <input name="web_key" placeholder="automatic"></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Database (MariaDB)</legend>
+      <div class="row">
+        <label>Host <input name="db_host" required></label>
+        <label>Port <input name="db_port" type="number" min="1" max="65535" required></label>
+        <label class="wide">Socket file, instead of host and port <input name="db_socket" placeholder="not used"></label>
+      </div>
+      <div class="row">
+        <label>User <input name="db_user" required autocomplete="off"></label>
+        <label>Password <input name="db_password" type="password" autocomplete="new-password"></label>
+        <label>Database <input name="db_name" required></label>
+        <label class="check"><input type="checkbox" name="db_no_password"> No password</label>
+      </div>
+      <p class="muted">A different database starts empty: servers and history are not copied.</p>
+    </fieldset>
+    <fieldset>
+      <legend>History</legend>
+      <div class="row">
+        <label>Keep every sample (days) <input name="raw_days" type="number" min="1" max="3650" required></label>
+        <label>Keep 5-minute summaries (days) <input name="five_minute_days" type="number" min="1" max="3650" required></label>
+      </div>
+      <p class="muted">Hourly and daily summaries are always kept.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Uploads</legend>
+      <label class="wide">SSH config file <input name="ssh_config" placeholder="~/.ssh/config"></label>
+    </fieldset>
+    <p class="error" role="alert"></p>
+    <div class="row">
+      <button class="primary">Save</button>
+      <span id="settings-saved" role="status"></span>
+      <button type="button" id="restart" hidden>Restart now</button>
+    </div>
+    <p class="muted">StatsMan <span id="version"></span>. Settings file: <span id="settings-file"></span></p>
+  </form>
+  <form id="user-form">
+    <fieldset>
+      <legend>Web logins</legend>
+      <table id="users"></table>
+      <div class="row">
+        <label>User <input name="name" required maxlength="100" autocomplete="off"></label>
+        <label>New password <input name="password" type="password" minlength="10" required autocomplete="new-password"></label>
+        <button class="primary">Add or change</button>
+      </div>
+      <p class="error" role="alert"></p>
+    </fieldset>
+  </form>
+</dialog>
 </body>
 </html>

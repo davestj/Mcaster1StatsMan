@@ -69,5 +69,17 @@ tr.selected td { background: var(--page); }
 .chart text { fill: var(--muted); font-size: 11px; }
 .tip { position: absolute; top: 24px; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .15); }
 .tip b { display: block; }
+button.danger { background: var(--critical); border-color: var(--critical); color: #ffffff; }
+dialog { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 20px; width: min(760px, calc(100vw - 32px)); }
+dialog::backdrop { background: rgb(0 0 0 / .4); }
+#ask { width: min(440px, calc(100vw - 32px)); }
+#ask p { white-space: pre-line; margin: 8px 0 16px; }
+.end { justify-content: end; }
+fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 14px 0 0; padding: 10px 14px 14px; display: grid; gap: 10px; min-width: 0; }
+legend { font-weight: 600; padding: 0 6px; }
+.wide { flex: 1; min-width: 220px; }
+#settings-form > .row { margin-top: 14px; align-items: center; }
+#upload-form { margin-top: 10px; }
+.hint { flex-basis: 100%; }
 #songs, #details { margin-top: 16px; }
 summary { cursor: pointer; font-weight: 600; }
