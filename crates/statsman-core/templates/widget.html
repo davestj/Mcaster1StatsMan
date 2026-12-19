@@ -6,14 +6,17 @@
 <meta http-equiv="refresh" content="60">
 <title>Now playing</title>
 <style>
-  :root { color-scheme: light dark; --text: #191919; --muted: #666; --line: #e4e4e2; }
-  @media (prefers-color-scheme: dark) { :root { --text: #efefef; --muted: #9c9c9c; --line: #333; } }
-  body { margin: 0; padding: 10px; font: 14px/1.4 system-ui, sans-serif; color: var(--text); }
+  :root { color-scheme: light dark; --text: #1f2937; --muted: #5b6472; --line: #e2e8f0; --link: #0369a1; }
+  @media (prefers-color-scheme: dark) { :root { --text: #f1f5f9; --muted: #a9bbcf; --line: #24486f; --link: #38bdf8; } }
+  body { margin: 0; padding: 10px; font: 14px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; color: var(--text); }
   ul { list-style: none; margin: 0; padding: 0; }
   li { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
   li:last-child { border: 0; }
   div { flex: 1; min-width: 0; overflow-wrap: break-word; }
-  a { color: inherit; }
+  a { color: var(--link); text-decoration: none; }
+  div { font-weight: 600; }
+  small { font-weight: 400; }
+  span { color: var(--link); font-weight: 800; }
   small { display: block; color: var(--muted); }
 </style>
 </head>

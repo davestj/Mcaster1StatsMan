@@ -3,41 +3,44 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mcaster1 StatsMan</title>
-<link rel="icon" href="data:,">
+<title>Mcaster1StatsMan</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230d2342'/%3E%3Cpath d='M16 48V34M32 48V24M48 48V14' stroke='%230ea5e9' stroke-width='9' stroke-linecap='round'/%3E%3Ccircle cx='48' cy='14' r='6' fill='%2322c55e'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
+<svg width="0" height="0" class="sprite" aria-hidden="true"><!-- icons --></svg>
 <form id="login" hidden>
-  <h1>Mcaster1 StatsMan</h1>
+<div>
+  <div class="brand"><svg aria-hidden="true"><use href="#i-tower"/></svg><span><b>Mcaster1</b><small>StatsMan</small></span></div>
   <label>User <input name="username" autocomplete="username" required></label>
   <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
   <button class="primary">Log in</button>
   <p class="error" role="alert"></p>
+</div>
 </form>
 
 <div id="app" hidden>
   <header>
-    <strong>Mcaster1 StatsMan</strong>
+    <div class="brand"><svg aria-hidden="true"><use href="#i-tower"/></svg><span><b>Mcaster1</b><small>StatsMan</small></span></div>
     <nav>
-      <button data-view="overview" aria-current="page">Overview</button>
-      <button data-view="listeners">Listeners</button>
-      <button data-view="access">Bans</button>
-      <button data-view="uploads">Uploads</button>
-      <button data-view="log">Log</button>
+      <button data-view="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg>Overview</button>
+      <button data-view="listeners"><svg class="icon" aria-hidden="true"><use href="#i-listeners"/></svg>Listeners</button>
+      <button data-view="access"><svg class="icon" aria-hidden="true"><use href="#i-ban"/></svg>Bans</button>
+      <button data-view="uploads"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Uploads</button>
+      <button data-view="log"><svg class="icon" aria-hidden="true"><use href="#i-log"/></svg>Log</button>
     </nav>
     <span class="grow"></span>
     <span id="live" class="muted"></span>
     <button id="collect"></button>
-    <button id="open-settings">Settings</button>
-    <button id="logout">Log out</button>
+    <button id="open-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
+    <button id="logout"><svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>Log out</button>
   </header>
 
   <main id="overview">
     <section id="tiles" class="tiles"></section>
     <section>
-      <div class="row"><h2>Servers</h2><span class="grow"></span><button id="add">Add server</button></div>
+      <div class="row"><h2><svg class="icon" aria-hidden="true"><use href="#i-servers"/></svg>Servers</h2><span class="grow"></span><button id="add"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>Add server</button></div>
       <form id="server-form" class="row" hidden>
         <label>Name <input name="name" required maxlength="100"></label>
         <label>Type
@@ -53,7 +56,7 @@
         <label>Admin user <input name="admin_user" autocomplete="off" placeholder="for listener IPs"></label>
         <label>Admin password <input name="admin_password" type="password" autocomplete="new-password"></label>
         <label>Ban file on the server <input name="ban_file" placeholder="host:/path/banned_ips.txt"></label>
-        <button class="primary">Save</button>
+        <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Save</button>
         <button type="button" id="cancel">Cancel</button>
         <p class="error" role="alert"></p>
       </form>
@@ -61,7 +64,7 @@
     </section>
     <section>
       <div class="row">
-        <h2 id="history-title">History</h2><span class="grow"></span>
+        <h2><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span id="history-title">History</span></h2><span class="grow"></span>
         <div id="ranges" class="segments" role="group" aria-label="Time range">
           <button data-hours="6" aria-pressed="true">6 hours</button>
           <button data-hours="24" aria-pressed="false">24 hours</button>
@@ -69,14 +72,14 @@
           <button data-hours="720" aria-pressed="false">30 days</button>
           <button data-hours="8760" aria-pressed="false">1 year</button>
         </div>
-        <button id="as-table" aria-pressed="false">Table</button>
+        <button id="as-table" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-table"/></svg>Table</button>
       </div>
       <div id="charts"></div>
       <div id="details"></div>
       <div id="songs"></div>
     </section>
     <section>
-      <h2>Mounts</h2>
+      <h2><svg class="icon" aria-hidden="true"><use href="#i-mount"/></svg>Mounts</h2>
       <p class="muted">Select a mount to see its history and songs.</p>
       <div class="scroll"><table id="mounts"></table></div>
     </section>
@@ -84,10 +87,11 @@
 
   <main id="listeners" hidden>
     <section>
+      <h2><svg class="icon" aria-hidden="true"><use href="#i-listeners"/></svg>Listeners</h2>
       <form id="search" class="row">
         <label>IP address or range <input name="ip" placeholder="192.0.2.0/24"></label>
         <label class="check"><input name="online" type="checkbox"> Connected now only</label>
-        <button class="primary">Search</button>
+        <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>Search</button>
         <p class="error" role="alert"></p>
       </form>
       <p id="listener-note" class="muted"></p>
@@ -97,7 +101,7 @@
 
   <main id="access" hidden>
     <section>
-      <h2>Bans and reserved slots</h2>
+      <h2><svg class="icon" aria-hidden="true"><use href="#i-ban"/></svg>Bans and reserved slots</h2>
       <form id="rule-form" class="row">
         <label>Rule
           <select name="kind"><option value="ban">Ban</option><option value="reserve">Reserve a slot</option></select>
@@ -105,7 +109,7 @@
         <label>IP address or range <input name="address" required placeholder="192.0.2.7 or 192.0.2.0/24"></label>
         <label>Server <select name="server_id"></select></label>
         <label>Note <input name="note" maxlength="255"></label>
-        <button class="primary">Add</button>
+        <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>Add</button>
         <p class="error" role="alert"></p>
       </form>
       <div class="scroll"><table id="rules"></table></div>
@@ -114,7 +118,7 @@
 
   <main id="uploads" hidden>
     <section>
-      <h2>Uploads</h2>
+      <h2><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Uploads</h2>
       <form id="upload-form" class="row">
         <label>Name <input name="name" required maxlength="100"></label>
         <label>Send <select name="template"></select></label>
@@ -122,7 +126,7 @@
         <label>Server <select name="server_id"></select></label>
         <label><span>Every (minutes)</span> <input name="every" type="number" min="1" value="5" required></label>
         <label>Method <select name="method"><option value="sftp">SFTP</option><option value="scp">SCP</option></select></label>
-        <button class="primary">Add</button>
+        <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-add"/></svg>Add</button>
         <p class="muted hint">The host can be a name from ~/.ssh/config. Leave it out to save on this computer.</p>
         <p class="error" role="alert"></p>
       </form>
@@ -131,8 +135,10 @@
   </main>
 
   <main id="log" hidden>
-    <section><h2>Events</h2><div class="scroll"><table id="events"></table></div></section>
+    <section><h2><svg class="icon" aria-hidden="true"><use href="#i-log"/></svg>Events</h2><div class="scroll"><table id="events"></table></div></section>
   </main>
+
+  <footer>Mcaster1StatsMan <span id="footer-version"></span> · Part of the Mcaster1 broadcasting tools · mcaster1.com</footer>
 </div>
 
 <dialog id="ask">
@@ -144,10 +150,10 @@
 </dialog>
 
 <dialog id="settings" aria-labelledby="settings-title">
-  <div class="row"><h2 id="settings-title">Settings</h2><span class="grow"></span><button type="button" id="close-settings">Close</button></div>
+  <div class="row"><h2 id="settings-title"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</h2><span class="grow"></span><button type="button" id="close-settings"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>Close</button></div>
   <form id="settings-form">
     <fieldset>
-      <legend>Web interface</legend>
+      <legend><svg class="icon" aria-hidden="true"><use href="#i-web"/></svg>Web interface</legend>
       <label class="check"><input type="checkbox" name="web_enabled"> Show StatsMan in web browsers</label>
       <div class="row">
         <label>Who can open it
@@ -162,7 +168,7 @@
       </div>
     </fieldset>
     <fieldset>
-      <legend>Database (MariaDB)</legend>
+      <legend><svg class="icon" aria-hidden="true"><use href="#i-database"/></svg>Database (MariaDB)</legend>
       <div class="row">
         <label>Host <input name="db_host" required></label>
         <label>Port <input name="db_port" type="number" min="1" max="65535" required></label>
@@ -177,7 +183,7 @@
       <p class="muted">A different database starts empty: servers and history are not copied.</p>
     </fieldset>
     <fieldset>
-      <legend>History</legend>
+      <legend><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>History</legend>
       <div class="row">
         <label>Keep every sample (days) <input name="raw_days" type="number" min="1" max="3650" required></label>
         <label>Keep 5-minute summaries (days) <input name="five_minute_days" type="number" min="1" max="3650" required></label>
@@ -185,20 +191,20 @@
       <p class="muted">Hourly and daily summaries are always kept.</p>
     </fieldset>
     <fieldset>
-      <legend>Uploads</legend>
+      <legend><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Uploads</legend>
       <label class="wide">SSH config file <input name="ssh_config" placeholder="~/.ssh/config"></label>
     </fieldset>
     <p class="error" role="alert"></p>
     <div class="row">
-      <button class="primary">Save</button>
+      <button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>Save</button>
       <span id="settings-saved" role="status"></span>
-      <button type="button" id="restart" hidden>Restart now</button>
+      <button type="button" id="restart" hidden><svg class="icon" aria-hidden="true"><use href="#i-restart"/></svg>Restart now</button>
     </div>
     <p class="muted">StatsMan <span id="version"></span>. Settings file: <span id="settings-file"></span></p>
   </form>
   <form id="user-form">
     <fieldset>
-      <legend>Web logins</legend>
+      <legend><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>Web logins</legend>
       <table id="users"></table>
       <div class="row">
         <label>User <input name="name" required maxlength="100" autocomplete="off"></label>

@@ -1,7 +1,7 @@
 # Mcaster1StatsMan - Streaming Server Statistics Manager
 
 [![License: GPL v2+](https://img.shields.io/badge/License-GPL_v2+-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.2.0--beta-brightgreen.svg)](https://github.com/davestj/Mcaster1StatsMan/releases)
+[![Version](https://img.shields.io/badge/version-0.3.0--beta-brightgreen.svg)](https://github.com/davestj/Mcaster1StatsMan/releases)
 [![Last Commit](https://img.shields.io/github/last-commit/davestj/Mcaster1StatsMan)](https://github.com/davestj/Mcaster1StatsMan/commits)
 [![Language: Rust](https://img.shields.io/badge/language-Rust-b7410e.svg)](https://www.rust-lang.org/)
 [![Desktop: Tauri 2](https://img.shields.io/badge/desktop-Tauri_2-24C8DB.svg)](https://tauri.app/)
@@ -280,7 +280,7 @@ All settings: [config/statsman.example.toml](config/statsman.example.toml)
 | Folder | Contents |
 |---|---|
 | `crates/statsman-core` | Polling, parsing, storage, bans, templates, uploads |
-| `crates/statsman-web` | HTTPS API, login and web page (`ui/`) |
+| `crates/statsman-web` | HTTPS API, login and web page (`ui/`), with its icons as SVG files in `ui/icons/` |
 | `crates/statsmand` | Command line, daemon and service setup |
 | `crates/statsman-app` | Desktop app (Tauri) |
 | `migrations` | Database schema. Never edit an applied file; add a new one |
@@ -365,11 +365,12 @@ any later version - see [LICENSE](LICENSE). It comes with no warranty.
 
 ## 🌟 Roadmap
 
-### Current Version (0.2.0-beta)
+### Current Version (0.3.0-beta)
 ✅ Mcaster1DNAS, Icecast2, SHOUTcast v2 and Steamcast stats  
 ✅ MariaDB storage with automatic summaries and cleanup  
 ✅ HTTPS web interface with logins and live updates  
 ✅ Desktop app with tray icon and alerts  
+✅ Mcaster1 look with light and dark mode, and an icon for each server type  
 ✅ Settings dialog, and adding, editing and deleting servers  
 ✅ Background service on macOS  
 ✅ Listener sessions, IP bans and kicks  

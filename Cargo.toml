@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0-beta"
+version = "0.3.0-beta"
 edition = "2024"
 authors = ["Dave St. John <davestj@gmail.com>"]
 license = "GPL-2.0-or-later"

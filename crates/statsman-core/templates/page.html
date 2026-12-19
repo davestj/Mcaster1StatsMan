@@ -6,28 +6,30 @@
 <meta http-equiv="refresh" content="60">
 <title>Station stats: {{ totals.listeners|number }} listening</title>
 <style>
-  :root { color-scheme: light dark; --page: #f5f5f4; --card: #fff; --line: #e4e4e2; --text: #191919; --muted: #666; --bar: #257de0; }
-  @media (prefers-color-scheme: dark) { :root { --page: #101010; --card: #191919; --line: #333; --text: #efefef; --muted: #9c9c9c; --bar: #338ced; } }
+  :root { color-scheme: light dark; --page: #f8fafc; --card: #fff; --accent: #f1f5f9; --line: #e2e8f0; --text: #1f2937; --muted: #5b6472; --link: #0369a1; --bar: #0284c7; }
+  @media (prefers-color-scheme: dark) { :root { --page: #0d2342; --card: #132f52; --accent: #1b3d68; --line: #24486f; --text: #f1f5f9; --muted: #a9bbcf; --link: #38bdf8; --bar: #0ea5e9; } }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, sans-serif; overflow-wrap: break-word; }
-  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px; }
-  h1 { font-size: 26px; margin: 0; }
-  h2 { font-size: 18px; margin: 32px 0 12px; }
-  h3 { font-size: 16px; margin: 0; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.6 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; overflow-wrap: break-word; }
+  .hero { padding: 44px 20px; text-align: center; color: #fff; background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 50%, #0c1a2e 100%); border-bottom: 2px solid #0ea5e9; }
+  .hero p { color: #cbd5e1; }
+  main { max-width: 1140px; margin: 0 auto; padding: 8px 20px 40px; }
+  h1 { font-size: 40px; font-weight: 800; line-height: 1.15; margin: 0; }
+  h2 { font-size: 24px; font-weight: 800; margin: 36px 0 14px; }
+  h3 { font-size: 17px; font-weight: 700; line-height: 1.35; margin: 0; }
   p { margin: 4px 0; }
   .muted, summary { color: var(--muted); font-size: 13px; }
-  .totals { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 20px 0 0; }
-  .totals b { display: block; font-size: 32px; line-height: 1.2; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .totals { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 56px; margin: 24px 0 0; color: #cbd5e1; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+  .totals b { display: block; color: #38bdf8; font-size: 40px; font-weight: 800; line-height: 1.15; letter-spacing: 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; box-shadow: 0 1px 3px rgb(0 0 0 / .1); }
   .scroll { overflow-x: auto; }
-  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
   .head { display: flex; gap: 12px; justify-content: space-between; }
   .head > :first-child { min-width: 0; }
   .count { text-align: right; white-space: nowrap; }
-  .count b { font-size: 20px; }
-  .song { margin: 10px 0; }
-  a { color: inherit; text-underline-offset: 3px; }
-  details { margin-top: 8px; }
+  .count b { font-size: 24px; font-weight: 800; line-height: 1.2; }
+  .song { margin: 12px 0; font-weight: 600; }
+  a { color: var(--link); font-weight: 600; text-underline-offset: 3px; }
+  details { margin-top: 10px; }
   summary { cursor: pointer; }
   ol { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; }
   li { padding: 2px 0; }
@@ -35,19 +37,21 @@
   svg { display: block; width: 100%; height: 120px; fill: var(--bar); }
   .axis { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 4px; }
   table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 500; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  th { background: var(--accent); color: var(--muted); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
   tr:last-child td { border: 0; }
 </style>
 </head>
 <body>
-<main>
+<div class="hero">
   <h1>Station stats</h1>
-  <p class="muted">Updated {{ updated|date("%b %e, %Y %H:%M") }}</p>
+  <p>Updated {{ updated|date("%b %e, %Y %H:%M") }}</p>
   <div class="totals">
     <div><b>{{ totals.listeners|number }}</b>listening now</div>
     <div><b>{{ totals.mounts }}</b>live streams</div>
   </div>
+</div>
+<main>
 
   {%- if hours|length > 1 %}
   <h2>Listeners, last 24 hours</h2>

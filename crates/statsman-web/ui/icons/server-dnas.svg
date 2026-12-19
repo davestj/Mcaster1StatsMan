@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs><linearGradient id="g-server-dnas" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#16a34a"/></linearGradient></defs>
+  <rect width="32" height="32" rx="8" fill="url(#g-server-dnas)"/>
+  <path d="M14 14h4l1.5 12h-7z" fill="#fff"/>
+  <path d="M16 13V9" stroke="#fff" stroke-width="2"/>
+  <circle cx="16" cy="7.5" r="2" fill="#fff"/>
+  <path d="M11 4.5a5 5 0 0 0 0 6.5M21 4.5a5 5 0 0 1 0 6.5M7.5 2.8a9 9 0 0 0 0 10M24.5 2.8a9 9 0 0 1 0 10" stroke="#fff" stroke-width="1.7"/>
+</svg>

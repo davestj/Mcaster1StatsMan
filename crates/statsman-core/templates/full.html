@@ -6,18 +6,18 @@
 <meta name="robots" content="noindex">
 <title>Full stats report</title>
 <style>
-  :root { color-scheme: light dark; --page: #f5f5f4; --card: #fff; --line: #e4e4e2; --text: #191919; --muted: #666; }
-  @media (prefers-color-scheme: dark) { :root { --page: #101010; --card: #191919; --line: #333; --text: #efefef; --muted: #9c9c9c; } }
-  body { margin: 0; padding: 24px 20px; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
-  h1 { font-size: 24px; margin: 0; }
-  h2 { font-size: 18px; margin: 28px 0 8px; }
+  :root { color-scheme: light dark; --page: #f8fafc; --card: #fff; --accent: #f1f5f9; --line: #e2e8f0; --text: #1f2937; --muted: #5b6472; }
+  @media (prefers-color-scheme: dark) { :root { --page: #0d2342; --card: #132f52; --accent: #1b3d68; --line: #24486f; --text: #f1f5f9; --muted: #a9bbcf; } }
+  body { margin: 0; padding: 0 24px 32px; background: var(--page); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; border-top: 4px solid #0ea5e9; }
+  h1 { font-size: 30px; font-weight: 800; margin: 24px 0 0; }
+  h2 { font-size: 20px; font-weight: 800; margin: 30px 0 10px; }
   .muted { color: var(--muted); }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px; overflow-x: auto; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; margin-bottom: 6px; overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; }
-  th, td { text-align: left; vertical-align: top; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); max-width: 420px; overflow-wrap: break-word; }
-  th { color: var(--muted); font-weight: 500; white-space: nowrap; }
-  tr:last-child td { border: 0; }
-  summary { cursor: pointer; padding: 8px 0; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); max-width: 420px; overflow-wrap: break-word; }
+  th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+  tr:last-child td, tr:last-child th { border-bottom: 0; }
+  summary { cursor: pointer; padding: 6px 0; }
 </style>
 </head>
 <body>

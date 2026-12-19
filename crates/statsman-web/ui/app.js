@@ -11,6 +11,31 @@ function el(tag, options = {}, ...children) {
   return node;
 }
 
+// An icon from ui/icons.
+function icon(name, className = 'icon') {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.setAttribute('class', className);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(use);
+  return svg;
+}
+
+// options: {icon, onclick, ...}
+function button(text, { icon: name, ...options }) {
+  return el('button', options, icon(name), text);
+}
+
+// Row buttons show only their icon; the label is the tooltip.
+function actions(...buttons) {
+  return el('span', { className: 'actions' }, ...buttons.filter(Boolean).map(([text, { icon: name, ...options }]) => {
+    const node = el('button', { title: text, ...options }, icon(name));
+    node.setAttribute('aria-label', text);
+    return node;
+  }));
+}
+
 async function api(path, { method = 'GET', body } = {}) {
   const options = { method };
   if (body) {
@@ -25,6 +50,9 @@ async function api(path, { method = 'GET', body } = {}) {
 }
 
 const when = t => t ? new Date(t * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' }) : '';
+// Just the time for today, with the date only when it matters.
+const clock = t => t && new Date(t * 1000).toDateString() === new Date().toDateString()
+  ? new Date(t * 1000).toLocaleTimeString(undefined, { timeStyle: 'medium' }) : when(t);
 const count = n => n === null || n === undefined ? '–' : number.format(n);
 
 function duration(seconds) {
@@ -103,6 +131,18 @@ let asTable = false;
 
 const TYPES = { dnas: 'Mcaster1DNAS', icecast2: 'Icecast2', shoutcast2: 'SHOUTcast v2', steamcast: 'Steamcast' };
 
+// Which software a server runs, at a glance.
+function serverLabel(server, content) {
+  const badge = icon(`server-${server.type}`, content ? 'badge' : 'badge small');
+  content ??= server.name;
+  return el('span', { className: 'with-icon', title: TYPES[server.type] }, badge, content);
+}
+
+function serverByName(name) {
+  const server = state.servers.find(s => s.name === name);
+  return server ? serverLabel(server) : name ?? '';
+}
+
 function status(server) {
   const [cls, text] = !server.enabled ? ['', 'Disabled']
     : server.error ? ['bad', 'Down']
@@ -120,39 +160,40 @@ function render() {
   const up = state.servers.filter(s => s.enabled && !s.error && s.last_ok);
   const live = up.flatMap(s => s.mounts.filter(m => m.live));
   $('#tiles').replaceChildren(...[
-    ['Listeners now', count(up.reduce((sum, s) => sum + (s.listeners ?? 0), 0))],
-    ['Live mounts', count(live.length)],
-    ['Servers up', `${up.length} of ${state.servers.filter(s => s.enabled).length}`],
-  ].map(([label, value]) => el('div', { className: 'tile' }, el('span', { className: 'muted', textContent: label }), el('b', { textContent: value }))));
+    ['listeners', 'Listeners now', count(up.reduce((sum, s) => sum + (s.listeners ?? 0), 0))],
+    ['mount', 'Live mounts', count(live.length)],
+    ['servers', 'Servers up', `${up.length} of ${state.servers.filter(s => s.enabled).length}`],
+  ].map(([name, label, value]) => el('div', { className: 'tile' }, el('b', { textContent: value }), el('span', {}, icon(name), label))));
 
-  $('#collect').textContent = state.collecting ? 'Stop collecting' : 'Start collecting';
+  $('#collect').replaceChildren(icon(state.collecting ? 'stop' : 'play'), state.collecting ? 'Stop collecting' : 'Start collecting');
   table($('#servers'), [
-    ['Server', s => pick('servers', s, s.name)],
-    ['Type', s => TYPES[s.type], 'nowrap'],
+    ['Server', s => serverLabel(s, el('span', { className: 'stack' }, pick('servers', s, s.name), el('small', { className: 'muted', textContent: TYPES[s.type] })))],
     ['Status', status, 'nowrap'],
     ['Listeners', s => count(s.error ? null : s.listeners), 'num'],
     ['Live mounts', s => count(s.error ? null : s.mounts.filter(m => m.live).length), 'num'],
-    ['Address', s => s.url],
+    ['Address', s => el('span', { textContent: s.url.replace(/^https:\/\//, ''), title: s.url })],
     ['Every', s => `${s.interval_s}s`, 'num'],
-    ['Listener IPs', s => s.type === 'steamcast' ? 'Not available' : s.admin_user ? 'Collected' : 'Needs admin login'],
-    ['Last answer', s => when(s.last_ok), 'nowrap'],
-    ['', s => el('button', { textContent: 'Edit', onclick: () => openServerForm(s) }), 'nowrap'],
-    ['', s => el('button', { textContent: s.enabled ? 'Disable' : 'Enable', onclick: () => change(`/servers/${s.id}`, 'PATCH', { enabled: !s.enabled }) }), 'nowrap'],
-    ['', s => el('button', { textContent: 'Delete', onclick: () => deleteServer(s) }), 'nowrap'],
+    ['Listener IPs', s => s.type === 'steamcast' ? 'Not available' : s.admin_user ? 'Collected' : 'Needs login'],
+    ['Last answer', s => el('span', { textContent: clock(s.last_ok), title: when(s.last_ok) }), 'nowrap'],
+    ['', s => actions(
+      ['Edit', { icon: 'edit', onclick: () => openServerForm(s) }],
+      [s.enabled ? 'Disable' : 'Enable', { icon: s.enabled ? 'pause' : 'play', onclick: () => change(`/servers/${s.id}`, 'PATCH', { enabled: !s.enabled }) }],
+      ['Delete', { icon: 'delete', className: 'risky', onclick: () => deleteServer(s) }],
+    ), 'nowrap'],
   ], state.servers, 'No servers yet. Add one to start collecting.', isSelected('servers'));
 
   const many = state.servers.length > 1;
   const mounts = state.servers.flatMap(s => s.mounts.map(m => ({ ...m, server: s })))
     .sort((a, b) => b.live - a.live || (b.listeners ?? 0) - (a.listeners ?? 0) || a.mount.localeCompare(b.mount));
   table($('#mounts'), [
-    ['Mount', m => pick('mounts', m, m.mount)],
-    ...(many ? [['Server', m => m.server.name]] : []),
+    ['Mount', m => el('span', { className: 'with-icon' }, icon(m.type?.startsWith('video') ? 'video' : 'mount', 'icon kind'), pick('mounts', m, m.mount))],
+    ...(many ? [['Server', m => serverLabel(m.server)]] : []),
     ['Status', m => el('span', { className: `status ${m.live && !m.server.error ? 'good' : ''}`, textContent: m.server.error ? 'Unknown' : m.live ? 'Live' : 'Idle' }), 'nowrap'],
     ['Listeners', m => count(m.server.error ? null : m.listeners), 'num'],
     ['Peak', m => count(m.peak), 'num'],
     ['kbps', m => count(m.bitrate_kbps), 'num'],
     ['Type', m => m.type],
-    ['Now playing', m => m.title ?? ''],
+    ['Now playing', m => m.title ? el('span', { className: 'with-icon' }, icon('song', 'icon kind'), m.title) : ''],
   ], mounts, 'No mounts seen yet.', isSelected('mounts'));
 }
 
@@ -316,7 +357,7 @@ function drawSongs(songs) {
     ['Played for', s => s.end ? duration(s.end - s.start) : 'playing now', 'nowrap'],
     ['Listeners at start', s => count(s.listeners), 'num'],
   ], songs, 'No songs recorded yet.');
-  $('#songs').append(el('h2', { textContent: 'Songs' }), el('div', { className: 'scroll' }, list));
+  $('#songs').append(el('h2', {}, icon('song'), 'Songs'), el('div', { className: 'scroll' }, list));
 }
 
 $('#ranges').addEventListener('click', e => {
@@ -345,8 +386,12 @@ async function searchListeners() {
   ].join(' ');
   table($('#sessions'), [
     ['IP', r => r.ip, 'nowrap'],
+    ['', r => actions(
+      ['Ban', { icon: 'ban', className: 'risky', onclick: () => startRule('ban', r.ip) }],
+      ['Reserve a slot', { icon: 'reserve', onclick: () => startRule('reserve', r.ip) }],
+    ), 'nowrap'],
     ['Mount', r => r.mount],
-    ['Server', r => r.server],
+    ['Server', r => serverByName(r.server)],
     ['Connected', r => when(r.connected), 'nowrap'],
     ['Stayed', r => duration((r.disconnected ?? r.last_seen) - r.connected) + (r.disconnected ? '' : ' (online)'), 'nowrap'],
     ['Player', r => r.user_agent],
@@ -355,8 +400,6 @@ async function searchListeners() {
     ['Client ID', r => String(r.client_id), 'num'],
     ['Last seen', r => when(r.last_seen), 'nowrap'],
     ['Lag (bytes)', r => count(r.lag), 'num'],
-    ['', r => el('button', { textContent: 'Ban', onclick: () => startRule('ban', r.ip) }), 'nowrap'],
-    ['', r => el('button', { textContent: 'Reserve', onclick: () => startRule('reserve', r.ip) }), 'nowrap'],
   ], rows, 'No listeners found.');
 }
 
@@ -368,14 +411,14 @@ async function loadRules() {
   const names = Object.fromEntries(state.servers.map(s => [s.id, s.name]));
   table($('#rules'), [
     ['Address', r => r.address, 'nowrap'],
-    ['Rule', r => r.kind === 'ban' ? 'Banned' : 'Reserved slot', 'nowrap'],
+    ['Rule', r => el('span', { className: 'with-icon' }, icon(r.kind), r.kind === 'ban' ? 'Banned' : 'Reserved slot'), 'nowrap'],
     ['Server', r => r.server_id ? names[r.server_id] : 'All servers'],
     ['State', r => el('div', {}, ...r.state.map(s => el('div', {},
       el('span', { className: `status ${s.active ? 'good' : ''}`, textContent: `${s.server}: ${s.active ? 'active' : s.problem ? 'not active' : 'waiting'}` }),
       s.problem ? el('div', { className: 'muted', textContent: s.problem }) : null)))],
     ['Note', r => r.note],
     ['Added', r => when(r.created), 'nowrap'],
-    ['', r => el('button', { textContent: 'Remove', onclick: async () => { await change(`/rules/${r.id}`, 'DELETE'); await loadRules(); } })],
+    ['', r => button('Remove', { icon: 'delete', onclick: async () => { await change(`/rules/${r.id}`, 'DELETE'); await loadRules(); } })],
   ], await api('/rules'), 'No bans or reserved slots yet.');
 }
 
@@ -443,8 +486,8 @@ async function loadUploads() {
   };
   table($('#upload-list'), [
     ['Name', u => u.name],
-    ['What', u => u.kind === 'backup' ? 'Database backup'
-      : el('a', { href: `/api/uploads/${u.id}/preview`, target: '_blank', rel: 'noopener', textContent: u.template, title: 'Preview' })],
+    ['What', u => el('span', { className: 'with-icon' }, icon(u.kind === 'backup' ? 'database' : 'page', 'icon kind'), u.kind === 'backup' ? 'Database backup'
+      : el('a', { href: `/api/uploads/${u.id}/preview`, target: '_blank', rel: 'noopener', textContent: u.template, title: 'Preview' }))],
     ['To', u => u.target],
     ['By', u => u.method],
     ['Every', u => duration(u.interval_s), 'nowrap'],
@@ -455,17 +498,27 @@ async function loadUploads() {
         u.enabled && u.error ? el('div', { className: 'muted', textContent: u.error }) : null);
     }],
     ['Last sent', u => when(u.last_ok), 'nowrap'],
-    ['', u => u.enabled ? el('button', { textContent: 'Send now', onclick: update(u, { run_now: true }) }) : '', 'nowrap'],
-    ['', u => el('button', { textContent: u.enabled ? 'Disable' : 'Enable', onclick: update(u, { enabled: !u.enabled }) }), 'nowrap'],
-    ['', u => el('button', { textContent: 'Delete', onclick: () => deleteUpload(u) }), 'nowrap'],
+    ['', u => actions(
+      u.enabled && ['Send now', { icon: 'send', onclick: update(u, { run_now: true }) }],
+      [u.enabled ? 'Disable' : 'Enable', { icon: u.enabled ? 'pause' : 'play', onclick: update(u, { enabled: !u.enabled }) }],
+      ['Delete', { icon: 'delete', className: 'risky', onclick: () => deleteUpload(u) }],
+    ), 'nowrap'],
   ], await api('/uploads'), 'No uploads yet.');
 }
+
+const EVENT_ICONS = {
+  down: 'down', up: 'up', restart: 'restart', kicked: 'kick', ban_error: 'down', listener_error: 'down',
+  upload_failed: 'down', upload_works: 'up',
+};
 
 async function loadEvents() {
   table($('#events'), [
     ['Time', e => when(e.ts), 'nowrap'],
-    ['Server', e => e.server ?? ''],
-    ['Event', e => e.kind.replace('_', ' '), 'nowrap'],
+    ['Server', e => serverByName(e.server)],
+    ['Event', e => {
+      const name = EVENT_ICONS[e.kind] ?? 'details';
+      return el('span', { className: `with-icon event ${name}` }, icon(name), e.kind.replace('_', ' '));
+    }, 'nowrap'],
     ['Details', e => e.message],
   ], await api('/events'), 'Nothing has happened yet.');
 }
@@ -476,7 +529,10 @@ function showView(view) {
   ({ listeners: searchListeners, access: loadRules, uploads: () => { fillUploadForm(); loadUploads(); }, log: loadEvents })[view]?.();
 }
 
-$('nav').addEventListener('click', e => { if (e.target.dataset.view) showView(e.target.dataset.view); });
+$('nav').addEventListener('click', e => {
+  const view = e.target.closest('button')?.dataset.view;
+  if (view) showView(view);
+});
 
 // ---- settings ----
 
@@ -550,8 +606,8 @@ $('#restart').addEventListener('click', async () => {
 
 async function loadUsers() {
   table($('#users'), [
-    ['User', name => name],
-    ['', name => el('button', { type: 'button', textContent: 'Remove', onclick: () => removeUser(name) }), 'num'],
+    ['User', name => el('span', { className: 'with-icon' }, icon('user', 'icon kind'), name)],
+    ['', name => button('Remove', { icon: 'delete', type: 'button', onclick: () => removeUser(name) }), 'num'],
   ], await api('/users'), 'Nobody can log in to the web interface yet.');
 }
 
@@ -582,6 +638,11 @@ async function refresh() {
 
 let watching = 0;
 
+function showLive(on) {
+  $('#live').textContent = on ? 'Live' : 'Reconnecting…';
+  $('#live').classList.toggle('on', on);
+}
+
 // Asks the server to answer when something changes, over and over.
 async function watch() {
   const mine = ++watching;
@@ -592,11 +653,11 @@ async function watch() {
       if (mine !== watching) return;
       if (now !== since) await refresh();
       since = now;
-      $('#live').textContent = 'Live';
+      showLive(true);
       delay = 300; // several servers often finish together
     } catch {
       if (mine !== watching) return;
-      $('#live').textContent = 'Reconnecting…';
+      showLive(false);
       delay = 5000;
     }
     await new Promise(done => setTimeout(done, delay));
@@ -609,6 +670,7 @@ async function start() {
   await refresh();
   $('#login').hidden = true;
   $('#app').hidden = false;
+  $('#footer-version').textContent = state.version;
   watch();
 }
 

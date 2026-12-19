@@ -3,6 +3,7 @@
 mod api;
 pub mod auth;
 pub mod engine;
+mod icons;
 mod settings;
 mod tls;
 
@@ -76,7 +77,7 @@ pub fn local_router(app: App) -> Router {
 
 fn pages() -> Router {
     Router::new()
-        .route("/", get(|| file("text/html", include_str!("../ui/index.html"))))
+        .route("/", get(|| file("text/html", &icons::PAGE)))
         .route("/app.js", get(|| file("text/javascript", include_str!("../ui/app.js"))))
         .route("/chart.js", get(|| file("text/javascript", include_str!("../ui/chart.js"))))
         .route("/style.css", get(|| file("text/css", include_str!("../ui/style.css"))))

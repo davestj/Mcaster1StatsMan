@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round">
+  <!-- The Mcaster1 tower, as on mcaster1.com -->
+  <defs>
+    <linearGradient id="g-tower-top" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#22c55e"/></linearGradient>
+    <linearGradient id="g-tower-body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#0369a1"/></linearGradient>
+  </defs>
+  <ellipse cx="24" cy="42" rx="14" ry="3" fill="#0369a1" opacity=".4"/>
+  <path d="M22 40L20 18h8l-2 22z" fill="url(#g-tower-body)"/>
+  <rect x="21" y="12" width="6" height="7" rx="1" fill="url(#g-tower-top)"/>
+  <path d="M24 12V5" stroke="#22c55e" stroke-width="2"/>
+  <circle cx="24" cy="4" r="2" fill="#22c55e"/>
+  <path d="M16 10a10 10 0 0 1 0 8" stroke="#0ea5e9" stroke-width="1.5" opacity=".7"/>
+  <path d="M12 7a15 15 0 0 1 0 14" stroke="#0ea5e9" stroke-width="1.2" opacity=".4"/>
+  <path d="M32 10a10 10 0 0 0 0 8" stroke="#22c55e" stroke-width="1.5" opacity=".7"/>
+  <path d="M36 7a15 15 0 0 0 0 14" stroke="#22c55e" stroke-width="1.2" opacity=".4"/>
+</svg>

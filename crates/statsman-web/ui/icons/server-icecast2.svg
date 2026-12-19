@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs><linearGradient id="g-server-icecast2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#38bdf8"/><stop offset="1" stop-color="#1565c0"/></linearGradient></defs>
+  <rect width="32" height="32" rx="8" fill="url(#g-server-icecast2)"/>
+  <path d="M16 5l6 9.5H9.5z" fill="#fff"/>
+  <path d="M16 5l2 5-3 4.5" stroke="#7dd3fc" stroke-width="1.4"/>
+  <path d="M8 19.5h16l-3.5 6.5h-7z" fill="#fff" opacity=".55"/>
+  <path d="M4.5 17q2-1.8 4 0t4 0 4 0 4 0 4 0 3 0" stroke="#fff" stroke-width="1.8"/>
+</svg>

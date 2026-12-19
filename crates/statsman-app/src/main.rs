@@ -79,8 +79,11 @@ async fn answer(site: Site, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     let page = format!(
         "<!doctype html><meta charset=utf-8><meta http-equiv=refresh content=2>\
-         <style>:root{{color-scheme:light dark}}body{{font:15px/1.5 system-ui;margin:80px auto;\
-         max-width:560px;padding:0 20px;white-space:pre-wrap}}</style><h2>Mcaster1 StatsMan</h2>{text}"
+         <style>body{{font:15px/1.6 -apple-system,'Segoe UI',Roboto,sans-serif;margin:0;min-height:100vh;\
+         display:grid;place-items:center;background:linear-gradient(135deg,#0f172a,#1e3a5f,#0c1a2e)}}\
+         div{{width:min(560px,90vw);box-sizing:border-box;background:#fff;color:#1f2937;padding:28px;\
+         border-top:4px solid #0ea5e9;border-radius:16px;white-space:pre-wrap;overflow-wrap:break-word}}\
+         h2{{margin:0 0 8px;font-weight:800;color:#0369a1}}</style><div><h2>Mcaster1StatsMan</h2>{text}</div>"
     );
     let mut response = Response::new(page.into_bytes());
     *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
@@ -141,8 +144,8 @@ fn main() {
             let handle = app.handle().clone();
             let opener = handle.clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::CustomProtocol(page_url("/")))
-                .title("Mcaster1 StatsMan")
-                .inner_size(1180.0, 820.0)
+                .title("Mcaster1StatsMan")
+                .inner_size(1280.0, 860.0)
                 .min_inner_size(420.0, 400.0)
                 .on_new_window(move |url, _| {
                     // Page previews open in a second window.
