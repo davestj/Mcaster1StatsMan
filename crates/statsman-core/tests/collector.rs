@@ -83,6 +83,15 @@ fn vault(name: &str) -> Vault {
     vault
 }
 
+fn server<'a>(
+    name: &'a str,
+    base_url: &'a str,
+    interval_s: u32,
+    admin: Option<(&'a str, &'a str)>,
+) -> db::NewServer<'a> {
+    db::NewServer { name, server_type: db::ServerType::Dnas, base_url, interval_s, admin }
+}
+
 async fn one<T>(pool: &MySqlPool, sql: &'static str) -> T
 where
     T: Send + Unpin + sqlx::Type<sqlx::MySql> + for<'r> sqlx::Decode<'r, sqlx::MySql>,
@@ -100,9 +109,12 @@ async fn full_story() {
     }));
     let url = fake_dnas(fake.clone()).await;
     let login = Some(("admin", "secret"));
-    let id = db::add_server(&pool, &vault, "Test 'one'", &url, 10, login).await.unwrap();
-    assert!(db::add_server(&pool, &vault, "other", &url, 10, None).await.is_err(), "same URL");
-    assert!(db::add_server(&pool, &vault, "fast", "https://x", 1, None).await.is_err());
+    let id = db::add_server(&pool, &vault, server("Test 'one'", &url, 10, login)).await.unwrap();
+    assert!(
+        db::add_server(&pool, &vault, server("other", &url, 10, None)).await.is_err(),
+        "same URL"
+    );
+    assert!(db::add_server(&pool, &vault, server("fast", "https://x", 1, None)).await.is_err());
 
     let collector = Collector {
         db: pool.clone(),
@@ -110,11 +122,11 @@ async fn full_story() {
         client: dnas::Client::new().unwrap(),
         updates: Default::default(),
     };
-    let server = db::enabled_servers(&pool).await.unwrap().remove(0);
+    let polled = db::enabled_servers(&pool).await.unwrap().remove(0);
     let mut state = State::load(&pool, id).await.unwrap();
 
     // 1. First sample: totals saved, change unknown, idle mount not sampled.
-    let out = collector.poll(&server, &mut state).await.unwrap();
+    let out = collector.poll(&polled, &mut state).await.unwrap();
     assert!(matches!(out, Outcome::Up { listeners: 2, live_mounts: 1, sessions: 2 }), "{out:?}");
     assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM mounts").await, 2);
     assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM mount_samples").await, 1);
@@ -143,7 +155,7 @@ async fn full_story() {
         );
         f.listeners = vec![(1, "192.0.2.7"), (3, "198.51.100.9")];
     }
-    collector.poll(&server, &mut state).await.unwrap();
+    collector.poll(&polled, &mut state).await.unwrap();
     let newest = "SELECT bytes_read_delta FROM mount_samples ORDER BY ts DESC LIMIT 1";
     assert_eq!(one::<i64>(&pool, newest).await, 1000);
     assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM song_history").await, 2);
@@ -155,37 +167,37 @@ async fn full_story() {
 
     // 3. A fresh State (StatsMan restarted) carries on without duplicates.
     let mut state = State::load(&pool, id).await.unwrap();
-    collector.poll(&server, &mut state).await.unwrap();
+    collector.poll(&polled, &mut state).await.unwrap();
     assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM song_history").await, 2);
     assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM listener_sessions").await, 3);
 
     // 4. Server fails twice, then returns restarted: one event for each change.
     let good = fake.lock().unwrap().status.take().unwrap();
     for _ in 0..2 {
-        let out = collector.poll(&server, &mut state).await.unwrap();
+        let out = collector.poll(&polled, &mut state).await.unwrap();
         assert!(matches!(out, Outcome::Down(_)));
     }
     assert!(db::server_statuses(&pool).await.unwrap()[0].last_error.is_some());
     fake.lock().unwrap().status =
         Some(good.replace("10/Dec/2026:21:07:11", "18/Dec/2026:20:00:00").replace("752819", "5"));
-    collector.poll(&server, &mut state).await.unwrap();
+    collector.poll(&polled, &mut state).await.unwrap();
     let kinds = "SELECT GROUP_CONCAT(kind ORDER BY id) FROM events";
     assert_eq!(one::<String>(&pool, kinds).await, "down,up,restart");
     let newest = "SELECT connections_delta FROM server_samples ORDER BY ts DESC LIMIT 1";
     assert_eq!(one::<i64>(&pool, newest).await, 5);
 
     // 5. Wrong admin password: stats are still saved, sessions left alone.
-    db::set_admin(&pool, &collector.vault, &server, "admin", "wrong").await.unwrap();
-    let server = db::enabled_servers(&pool).await.unwrap().remove(0);
+    db::set_admin(&pool, &collector.vault, &polled, "admin", "wrong").await.unwrap();
+    let polled = db::enabled_servers(&pool).await.unwrap().remove(0);
     let before = one::<i64>(&pool, open).await;
-    let out = collector.poll(&server, &mut state).await.unwrap();
+    let out = collector.poll(&polled, &mut state).await.unwrap();
     assert!(matches!(out, Outcome::Up { sessions: 0, .. }));
     assert_eq!(one::<i64>(&pool, open).await, before);
     assert_eq!(one::<String>(&pool, kinds).await, "down,up,restart,listener_error");
 
     // 6. All mounts gone: nothing stays live or playing.
     fake.lock().unwrap().status = Some(r#"{"mcaster1stats":{"listeners":0}}"#.into());
-    collector.poll(&server, &mut state).await.unwrap();
+    collector.poll(&polled, &mut state).await.unwrap();
     assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM mounts WHERE is_live").await, 0);
     assert_eq!(one::<i64>(&pool, open_songs).await, 0);
     assert_eq!(one::<i64>(&pool, open).await, 0);
@@ -214,7 +226,7 @@ async fn start_stop_and_single_collector() {
     let samples = "SELECT COUNT(*) FROM server_samples";
 
     // Added while running: picked up without a restart.
-    db::add_server(&pool, &vault, "live", &url, 10, None).await.unwrap();
+    db::add_server(&pool, &vault, server("live", &url, 10, None)).await.unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(one::<i64>(&pool, samples).await, 1);
     assert!(Lock::acquire(&pool).await.is_err(), "second collector must be refused");
@@ -239,7 +251,7 @@ async fn summaries_match_raw_data_and_old_detail_is_deleted() {
     let Some(pool) = fresh_db("rollup").await else { return };
     let vault = vault("rollup");
     maintenance::run(&pool, Utc::now()).await.expect("empty database is fine");
-    db::add_server(&pool, &vault, "s", "https://x", 30, None).await.unwrap();
+    db::add_server(&pool, &vault, server("s", "https://x", 30, None)).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO mounts (server_id, mount, icy2) VALUES (1, '/a', '{}');
          INSERT INTO server_samples (server_id, ts, up, listeners, kbytes_sent_delta)

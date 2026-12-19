@@ -126,6 +126,9 @@ async fn nothing_works_without_login() {
             (Method::GET, "/report"),
             (Method::GET, "/events"),
             (Method::GET, "/uploads"),
+            (Method::GET, "/rules"),
+            (Method::POST, "/rules"),
+            (Method::DELETE, "/rules/1"),
             (Method::PATCH, "/uploads/1"),
             (Method::GET, "/uploads/1/preview"),
             (Method::GET, "/wait"),
@@ -268,6 +271,25 @@ async fn logged_in_api() {
     assert_eq!(found("ip=2001:db8::/32").await, ["2001:db8::1"]);
     let bad = site.call(&cookie, Method::GET, "/listeners?ip=1%27%20OR%201=1", None).await;
     assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+
+    // Any server type can be added, and its ban file changed.
+    let ice = json!({ "name": "Ice", "type": "icecast2", "url": "ice.example.com:8000",
+                      "interval_s": 30, "ban_file": "web1:/etc/icecast/bans.txt" });
+    assert_eq!(post("/servers", ice).await.0, StatusCode::OK);
+    let servers = site.get(&cookie, "/overview").await["servers"].clone();
+    assert_eq!((&servers[0]["type"], &servers[1]["type"]), (&json!("dnas"), &json!("icecast2")));
+    assert_eq!(servers[1]["ban_file"], json!("web1:/etc/icecast/bans.txt"));
+    assert_eq!(change(json!({ "ban_file": "web1:/bans" })).await.0, StatusCode::OK);
+    assert_eq!(change(json!({ "ban_file": "nonsense" })).await.0, StatusCode::BAD_REQUEST);
+    let rule = json!({ "kind": "ban", "address": "192.0.2.7", "server_id": null });
+    assert_eq!(post("/rules", rule.clone()).await.0, StatusCode::OK);
+    assert_eq!(post("/rules", rule).await.0, StatusCode::BAD_REQUEST);
+    let bad = json!({ "kind": "ban", "address": "everyone" });
+    assert_eq!(post("/rules", bad).await.0, StatusCode::BAD_REQUEST);
+    let rules = site.get(&cookie, "/rules").await;
+    assert_eq!(rules[0]["state"][0]["problem"], json!("needs the admin login"));
+    assert_eq!(site.call(&cookie, Method::DELETE, "/rules/1", None).await.0, StatusCode::OK);
+    assert_eq!(site.get(&cookie, "/rules").await, json!([]));
 
     // Uploads can be seen, previewed and triggered, but not created.
     let new = NewUpload {

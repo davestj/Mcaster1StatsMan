@@ -15,3 +15,5 @@ task until then. Add new ones as they come up.
 | 8 | Admin logins can be used with plain `http://` servers; there is only a warning | `statsmand server` |
 | 9 | Web sessions last 24 hours, with no roles: every web user can change everything | `auth.rs` |
 | 10 | Custom templates are trusted: an uploaded page can contain any script | `report.rs` |
+| 11 | The SHOUTcast v2 password is sent in the request address (`pass=`), its documented method, so it can end up in that server's logs | `dnas.rs` |
+| 12 | Every web user can add servers and set ban file paths, which StatsMan writes to with your ssh keys | `api.rs` |

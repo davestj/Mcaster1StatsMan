@@ -12,20 +12,70 @@ pub const MIN_INTERVAL_S: u32 = 10;
 pub const MAX_INTERVAL_S: u32 = 3600;
 
 /// What the collector needs to poll one server.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerType {
+    Dnas,
+    Icecast2,
+    Shoutcast2,
+    Steamcast,
+}
+
+impl ServerType {
+    pub const ALL: [Self; 4] = [Self::Dnas, Self::Icecast2, Self::Shoutcast2, Self::Steamcast];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dnas => "dnas",
+            Self::Icecast2 => "icecast2",
+            Self::Shoutcast2 => "shoutcast2",
+            Self::Steamcast => "steamcast",
+        }
+    }
+}
+
+// Read as text: sqlx does not accept MariaDB's ENUM columns for Rust enums.
+impl TryFrom<String> for ServerType {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.as_str() == name)
+            .ok_or_else(|| format!("unknown server type {name}"))
+    }
+}
+
 #[derive(Clone, PartialEq, FromRow)]
 pub struct Server {
     pub id: u32,
     pub name: String,
+    #[sqlx(try_from = "String")]
+    pub server_type: ServerType,
     pub base_url: String,
     pub poll_interval_s: u32,
     pub admin_user: Option<String>,
     pub admin_password_enc: Option<Vec<u8>>,
+    pub ban_file: Option<String>,
+}
+
+impl Server {
+    pub fn login(&self, vault: &Vault) -> Result<Option<(String, String)>> {
+        let (Some(user), Some(sealed)) = (&self.admin_user, &self.admin_password_enc) else {
+            return Ok(None);
+        };
+        Ok(Some((user.clone(), vault.decrypt(sealed, &self.base_url)?)))
+    }
 }
 
 #[derive(Debug, FromRow)]
 pub struct ServerStatus {
     pub id: u32,
     pub name: String,
+    #[sqlx(try_from = "String")]
+    pub server_type: ServerType,
+    pub ban_file: Option<String>,
+    pub rules_error: Option<String>,
     pub base_url: String,
     pub enabled: bool,
     pub poll_interval_s: u32,
@@ -80,8 +130,8 @@ pub async fn setup(config: &Database) -> Result<MySqlPool> {
 
 pub async fn enabled_servers(db: &MySqlPool) -> sqlx::Result<Vec<Server>> {
     sqlx::query_as(
-        "SELECT id, name, base_url, poll_interval_s, admin_user, admin_password_enc
-         FROM servers WHERE enabled AND server_type = 'dnas' ORDER BY id",
+        "SELECT id, name, server_type, base_url, poll_interval_s, admin_user, admin_password_enc, ban_file
+         FROM servers WHERE enabled ORDER BY id",
     )
     .fetch_all(db)
     .await
@@ -89,7 +139,7 @@ pub async fn enabled_servers(db: &MySqlPool) -> sqlx::Result<Vec<Server>> {
 
 pub async fn server_statuses(db: &MySqlPool) -> sqlx::Result<Vec<ServerStatus>> {
     sqlx::query_as(
-        "SELECT s.id, s.name, s.base_url, s.enabled, s.poll_interval_s, s.admin_user,
+        "SELECT s.id, s.name, s.server_type, s.ban_file, s.rules_error, s.base_url, s.enabled, s.poll_interval_s, s.admin_user,
                 s.last_ok_at, s.last_error,
                 (SELECT listeners FROM server_samples x WHERE x.server_id = s.id
                  ORDER BY ts DESC LIMIT 1) AS listeners,
@@ -101,22 +151,26 @@ pub async fn server_statuses(db: &MySqlPool) -> sqlx::Result<Vec<ServerStatus>> 
     .await
 }
 
-pub async fn add_server(
-    db: &MySqlPool,
-    vault: &Vault,
-    name: &str,
-    base_url: &str,
-    interval_s: u32,
-    admin: Option<(&str, &str)>,
-) -> Result<u32> {
+pub struct NewServer<'a> {
+    pub name: &'a str,
+    pub server_type: ServerType,
+    pub base_url: &'a str,
+    pub interval_s: u32,
+    pub admin: Option<(&'a str, &'a str)>,
+}
+
+pub async fn add_server(db: &MySqlPool, vault: &Vault, new: NewServer<'_>) -> Result<u32> {
+    let NewServer { name, server_type, base_url, interval_s, admin } = new;
     ensure!(!name.trim().is_empty(), "server name is empty");
     check_interval(interval_s)?;
     let sealed = admin.map(|(_, password)| vault.encrypt(password, base_url)).transpose()?;
     let done = sqlx::query(
-        "INSERT INTO servers (name, base_url, poll_interval_s, admin_user, admin_password_enc)
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO servers
+           (name, server_type, base_url, poll_interval_s, admin_user, admin_password_enc)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(name.trim())
+    .bind(server_type.as_str())
     .bind(base_url)
     .bind(interval_s)
     .bind(admin.map(|(user, _)| user))
@@ -135,7 +189,7 @@ pub async fn add_server(
 /// Finds a server by its name, or by its id number.
 pub async fn find_server(db: &MySqlPool, name_or_id: &str) -> Result<Server> {
     sqlx::query_as(
-        "SELECT id, name, base_url, poll_interval_s, admin_user, admin_password_enc
+        "SELECT id, name, server_type, base_url, poll_interval_s, admin_user, admin_password_enc, ban_file
          FROM servers WHERE name = ? OR id = ? ORDER BY name = ? DESC LIMIT 1",
     )
     .bind(name_or_id)
@@ -148,7 +202,7 @@ pub async fn find_server(db: &MySqlPool, name_or_id: &str) -> Result<Server> {
 
 pub async fn server_by_id(db: &MySqlPool, id: u32) -> sqlx::Result<Option<Server>> {
     sqlx::query_as(
-        "SELECT id, name, base_url, poll_interval_s, admin_user, admin_password_enc
+        "SELECT id, name, server_type, base_url, poll_interval_s, admin_user, admin_password_enc, ban_file
          FROM servers WHERE id = ?",
     )
     .bind(id)
@@ -162,6 +216,34 @@ pub async fn set_enabled(db: &MySqlPool, id: u32, enabled: bool) -> Result<()> {
         .bind(id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// Empty text means no ban file.
+pub async fn set_ban_file(db: &MySqlPool, server: &Server, target: &str) -> Result<()> {
+    let target = Some(target.trim()).filter(|t| !t.is_empty());
+    if let Some(target) = target {
+        ensure!(
+            matches!(server.server_type, ServerType::Dnas | ServerType::Icecast2),
+            "only Mcaster1DNAS and Icecast2 use a ban file"
+        );
+        crate::publish::parse_target(target)?;
+    }
+    if target == server.ban_file.as_deref() {
+        return Ok(());
+    }
+    // A new file knows none of our bans yet.
+    let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM ip_rules_applied WHERE server_id = ? AND kind = 'ban'")
+        .bind(server.id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE servers SET ban_file = ?, rules_error = NULL WHERE id = ?")
+        .bind(target)
+        .bind(server.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

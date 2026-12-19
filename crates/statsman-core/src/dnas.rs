@@ -1,5 +1,8 @@
-//! Talks to a Mcaster1DNAS server and turns its answers into plain structs.
+//! Talks to streaming servers and turns their answers into plain structs.
+//! Mcaster1DNAS is read here; other types are translated by `other_servers`.
 
+use crate::db::{Server, ServerType};
+use crate::other_servers as other;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
@@ -89,6 +92,9 @@ pub fn normalize_url(input: &str) -> Result<String> {
     Ok(url.origin().ascii_serialization())
 }
 
+/// Admin user and password.
+pub type Login = (String, String);
+
 #[derive(Clone)]
 pub struct Client(reqwest::Client);
 
@@ -103,24 +109,98 @@ impl Client {
         Ok(Self(http))
     }
 
-    pub async fn status(&self, base_url: &str) -> Result<(Status, Duration)> {
+    /// Fetches the stats of any supported server type.
+    pub async fn status(
+        &self,
+        server_type: ServerType,
+        base_url: &str,
+        login: Option<&Login>,
+    ) -> Result<(Status, Duration)> {
         let started = Instant::now();
-        let body = self.get(self.0.get(format!("{base_url}/status-json.xsl"))).await?;
-        let elapsed = started.elapsed();
-        Ok((parse_status(&body)?, elapsed))
+        let get = |path: &str| self.get(self.0.get(format!("{base_url}{path}")));
+        let status = match (server_type, login) {
+            (ServerType::Dnas, _) => parse_status(&get("/status-json.xsl").await?)?,
+            (ServerType::Icecast2, Some((user, password))) => {
+                let url = format!("{base_url}/admin/stats");
+                let request = self.0.get(url).basic_auth(user, Some(password));
+                other::icecast_admin(&self.get(request).await?)?
+            }
+            (ServerType::Icecast2, None) => other::icecast_public(&get("/status-json.xsl").await?)?,
+            (ServerType::Shoutcast2, Some((user, password))) => {
+                let url = Url::parse_with_params(
+                    &format!("{base_url}/statistics"),
+                    [("pass", password.as_str())],
+                )?;
+                let body = self.get(self.0.get(url)).await?;
+                let url = format!("{base_url}/admin.cgi?mode=bandwidth&type=xml");
+                let bandwidth = self.get(self.0.get(url).basic_auth(user, Some(password))).await;
+                other::shoutcast(&body, bandwidth.ok().as_deref(), base_url)?
+            }
+            (ServerType::Shoutcast2, None) => {
+                other::shoutcast(&get("/statistics").await?, None, base_url)?
+            }
+            (ServerType::Steamcast, _) => other::steamcast(&get("/status.xml").await?, base_url)?,
+        };
+        Ok((status, started.elapsed()))
     }
 
     pub async fn listeners(
         &self,
+        server: &Server,
+        mount: &str,
+        (user, password): &Login,
+    ) -> Result<Vec<Listener>> {
+        let shoutcast = server.server_type == ServerType::Shoutcast2;
+        let url = if shoutcast {
+            let sid = other::shoutcast_sid(mount)?;
+            Url::parse_with_params(
+                &format!("{}/admin.cgi", server.base_url),
+                [("sid", sid), ("mode", "viewxml"), ("page", "3")],
+            )?
+        } else {
+            let url = format!("{}/admin/listclients", server.base_url);
+            Url::parse_with_params(&url, [("mount", mount)])?
+        };
+        let body = self.get(self.0.get(url).basic_auth(user, Some(password))).await?;
+        if shoutcast { other::shoutcast_listeners(&body) } else { parse_listeners(&body) }
+    }
+
+    /// Disconnects one listener.
+    pub async fn kick(
+        &self,
+        server: &Server,
+        mount: &str,
+        client_id: u64,
+        login: &Login,
+    ) -> Result<()> {
+        let id = client_id.to_string();
+        if server.server_type == ServerType::Shoutcast2 {
+            let parameters = [("mode", "kickdst"), ("kickdst", id.as_str())];
+            return self.shoutcast_command(&server.base_url, mount, login, &parameters).await;
+        }
+        let url = Url::parse_with_params(
+            &format!("{}/admin/killclient", server.base_url),
+            [("mount", mount), ("id", &id)],
+        )?;
+        self.get(self.0.get(url).basic_auth(&login.0, Some(&login.1))).await.map(|_| ())
+    }
+
+    pub async fn shoutcast_command(
+        &self,
         base_url: &str,
         mount: &str,
-        user: &str,
-        password: &str,
-    ) -> Result<Vec<Listener>> {
-        let mut url = Url::parse(base_url)?.join("/admin/listclients")?;
-        url.query_pairs_mut().append_pair("mount", mount);
-        let body = self.get(self.0.get(url).basic_auth(user, Some(password))).await?;
-        parse_listeners(&body)
+        (user, password): &Login,
+        parameters: &[(&str, &str)],
+    ) -> Result<()> {
+        let mut url = Url::parse(&format!("{base_url}/admin.cgi"))?;
+        url.query_pairs_mut()
+            .append_pair("sid", other::shoutcast_sid(mount)?)
+            .extend_pairs(parameters);
+        let request = self.0.get(url).basic_auth(user, Some(password));
+        let status = request.send().await.map_err(|e| e.without_url())?.status();
+        // It answers commands by redirecting back to a page.
+        ensure!(status.is_success() || status.is_redirection(), "server answered HTTP {status}");
+        Ok(())
     }
 
     async fn get(&self, request: reqwest::RequestBuilder) -> Result<String> {
@@ -163,14 +243,22 @@ fn text(v: &Value, key: &str) -> String {
 }
 
 fn time(v: &Value, key: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_str(&text(v, key), "%d/%b/%Y:%H:%M:%S %z").ok().map(|t| t.to_utc())
+    // DNAS format first, then the two Icecast2 uses.
+    let formats = ["%d/%b/%Y:%H:%M:%S %z", "%a, %d %b %Y %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z"];
+    let value = text(v, key);
+    formats.iter().find_map(|f| DateTime::parse_from_str(&value, f).ok()).map(|t| t.to_utc())
 }
 
 pub fn parse_status(body: &str) -> Result<Status> {
     let root: Value = serde_json::from_str(body).context("server sent invalid JSON")?;
     let s = root.get("mcaster1stats").context("not a Mcaster1DNAS server (no mcaster1stats)")?;
+    Ok(status_from(s))
+}
+
+/// Builds a Status from DNAS field names.
+pub fn status_from(s: &Value) -> Status {
     // "source" is missing when there are no mounts.
-    let mounts = match s.get("source") {
+    let mounts: Vec<Mount> = match s.get("source") {
         Some(Value::Array(list)) => list.iter().filter_map(parse_mount).collect(),
         Some(one @ Value::Object(_)) => parse_mount(one).into_iter().collect(),
         _ => Vec::new(),
@@ -179,12 +267,15 @@ pub fn parse_status(body: &str) -> Result<Status> {
     if let Some(fields) = raw.as_object_mut() {
         fields.remove("source");
     }
-    Ok(Status {
+    Status {
         raw,
         server_start: time(s, "server_start"),
-        build: text(s, "build"),
-        listeners: num(s, "listeners"),
-        sources: num(s, "sources"),
+        build: Some(text(s, "build")).filter(|b| !b.is_empty()).unwrap_or(text(s, "server_id")),
+        // Some servers leave these totals out.
+        listeners: num(s, "listeners")
+            .or_else(|| Some(mounts.iter().filter_map(|m| m.listeners).sum())),
+        sources: num(s, "sources")
+            .or_else(|| Some(mounts.iter().filter(|m| m.live).count() as i64)),
         clients: num(s, "clients"),
         outgoing_kbps: num(s, "outgoing_kbitrate"),
         connections: num(s, "connections"),
@@ -192,7 +283,7 @@ pub fn parse_status(body: &str) -> Result<Status> {
         kbytes_read: num(s, "stream_kbytes_read"),
         kbytes_sent: num(s, "stream_kbytes_sent"),
         mounts,
-    })
+    }
 }
 
 fn parse_mount(m: &Value) -> Option<Mount> {
@@ -206,7 +297,7 @@ fn parse_mount(m: &Value) -> Option<Mount> {
         .filter(|(k, _)| k.starts_with("icy2-") && *k != "icy2-track-title")
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let stream_start = time(m, "stream_start");
+    let stream_start = time(m, "stream_start").or(time(m, "stream_start_iso8601"));
     let title = match (text(m, "artist"), text(m, "title")) {
         (artist, title) if artist.is_empty() || title.is_empty() => artist + &title,
         (artist, title) => format!("{artist} - {title}"),
@@ -229,15 +320,21 @@ fn parse_mount(m: &Value) -> Option<Mount> {
             mount,
             mount_type: text(m, "mount_type"),
             // Not said means private: only publish what is meant to be public.
-            public: m.get("public").and_then(Value::as_bool).unwrap_or(false),
+            public: m.get("public").and_then(Value::as_bool).unwrap_or(num(m, "public") == Some(1)),
             stream_name: text(m, "server_name"),
             description: text(m, "server_description"),
             genre: text(m, "genre"),
             content_type: text(m, "server_type"),
             listen_url: text(m, "listenurl"),
-            bitrate_kbps: known(m, "bitrate").or(known(m, "ice_bitrate")),
-            samplerate: known(m, "audio_samplerate").or(known(m, "mpeg_samplerate")),
-            channels: known(m, "audio_channels").or(known(m, "mpeg_channels")),
+            bitrate_kbps: known(m, "bitrate")
+                .or(known(m, "ice_bitrate"))
+                .or(known(m, "ice-bitrate")),
+            samplerate: known(m, "audio_samplerate")
+                .or(known(m, "mpeg_samplerate"))
+                .or(known(m, "ice-samplerate")),
+            channels: known(m, "audio_channels")
+                .or(known(m, "mpeg_channels"))
+                .or(known(m, "ice-channels")),
             max_listeners: num(m, "max_listeners").filter(|n| *n >= 0),
             icy2: Value::Object(icy2).to_string(),
         },
@@ -247,7 +344,10 @@ fn parse_mount(m: &Value) -> Option<Mount> {
 pub fn parse_listeners(body: &str) -> Result<Vec<Listener>> {
     let doc = roxmltree::Document::parse(body).context("server sent invalid XML")?;
     let root = doc.root_element();
-    ensure!(root.has_tag_name("mcaster1stats"), "unexpected answer to listclients");
+    ensure!(
+        root.has_tag_name("mcaster1stats") || root.has_tag_name("icestats"),
+        "unexpected answer to listclients"
+    );
     Ok(root
         .descendants()
         .filter(|n| n.has_tag_name("listener"))
@@ -261,7 +361,12 @@ pub fn parse_listeners(body: &str) -> Result<Vec<Listener>> {
                     .to_string()
             };
             Some(Listener {
-                client_id: n.attribute("id")?.parse().ok()?,
+                // Icecast2 only has the ID element.
+                client_id: n
+                    .attribute("id")
+                    .map_or_else(|| field("ID"), str::to_string)
+                    .parse()
+                    .ok()?,
                 ip: match field("IP").parse().ok()? {
                     IpAddr::V4(v4) => v4.to_ipv6_mapped(),
                     IpAddr::V6(v6) => v6,

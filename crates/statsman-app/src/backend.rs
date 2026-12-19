@@ -188,6 +188,8 @@ fn headline(kind: &str, server: Option<&str>) -> String {
         "up" => format!("{server} is back"),
         "restart" => format!("{server} was restarted"),
         "listener_error" => format!("{server}: cannot read listeners"),
+        "kicked" => format!("{server}: banned listener kicked"),
+        "ban_error" => format!("{server}: cannot update bans"),
         "upload_failed" => "Upload failed".into(),
         "upload_works" => "Upload works again".into(),
         other => format!("{server}: {other}"),

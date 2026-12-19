@@ -8,9 +8,10 @@ use clap::{Args, Parser, Subcommand};
 use statsman_core::collector::{Collector, Lock, Outcome, State};
 use statsman_core::config::Config;
 use statsman_core::crypto::Vault;
-use statsman_core::db;
+use statsman_core::db::{self, NewServer, ServerType};
 use statsman_core::dnas::{Client, normalize_url};
 use statsman_core::publish::Publisher;
+use statsman_core::rules;
 use statsman_web::engine;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -29,11 +30,14 @@ struct Cli {
 enum Command {
     /// Create the config file and database, or update the tables
     Init,
-    /// Fetch a server's stats and print them without saving anything
+    /// Fetch a Mcaster1DNAS server's stats and print them without saving anything
     Test { url: String },
     /// Manage the stored server list
     #[command(subcommand)]
     Server(ServerCommand),
+    /// Ban listeners or reserve slots by IP address
+    #[command(subcommand)]
+    Rule(RuleCommand),
     /// Manage who can log in to the web page
     #[command(subcommand)]
     User(UserCommand),
@@ -59,11 +63,44 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum RuleCommand {
+    /// Ban an address or a range like 192.0.2.0/24
+    Ban(RuleArgs),
+    /// Keep a slot for an address when a stream is full
+    Reserve(RuleArgs),
+    List,
+    /// Remove a rule by its number
+    Remove {
+        id: u32,
+    },
+}
+
+#[derive(Args)]
+struct RuleArgs {
+    address: String,
+    /// Only on this server (default: all)
+    #[arg(long)]
+    server: Option<String>,
+    #[arg(long, default_value = "")]
+    note: String,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Type {
+    Dnas,
+    Icecast2,
+    Shoutcast2,
+    Steamcast,
+}
+
+#[derive(Subcommand)]
 enum ServerCommand {
-    /// Add a Mcaster1DNAS server
+    /// Add a server
     Add {
         name: String,
         url: String,
+        #[arg(long = "type", value_enum, default_value_t = Type::Dnas)]
+        server_type: Type,
         /// Seconds between polls
         #[arg(long, default_value_t = 30)]
         interval: u32,
@@ -72,6 +109,9 @@ enum ServerCommand {
     },
     /// Set the admin login used to collect listener IPs
     SetAdmin { server: String, user: String },
+    /// Set where the server reads banned addresses (DNAS and Icecast2):
+    /// host:/path/file, or /path/file on this computer. "" turns it off
+    SetBanFile { server: String, target: String },
     /// Turn polling on for one server
     Enable { server: String },
     /// Turn polling off for one server, keeping its history
@@ -188,6 +228,7 @@ async fn run_command() -> Result<()> {
         Command::Once => {
             once(Collector { db: pool, vault, client: Client::new()?, updates }).await?;
         }
+        Command::Rule(command) => rule(&pool, command).await?,
         Command::Upload(command) => upload::upload(&publisher, command).await?,
         Command::Template(command) => upload::template(&publisher, command).await?,
         Command::User(UserCommand::Set { name }) => {
@@ -231,7 +272,7 @@ fn shutdown_signal() -> Result<impl Future<Output = ()>> {
 }
 
 async fn test(url: &str) -> Result<()> {
-    let (s, elapsed) = Client::new()?.status(url).await?;
+    let (s, elapsed) = Client::new()?.status(ServerType::Dnas, url, None).await?;
     let mut out = std::io::stdout().lock();
     writeln!(out, "{url}  {}  answered in {} ms", s.build, elapsed.as_millis())?;
     writeln!(
@@ -257,7 +298,7 @@ async fn test(url: &str) -> Result<()> {
 
 async fn server(pool: &sqlx::MySqlPool, vault: &Vault, command: ServerCommand) -> Result<()> {
     match command {
-        ServerCommand::Add { name, url, interval, admin } => {
+        ServerCommand::Add { name, url, server_type, interval, admin } => {
             let url = normalize_url(&url)?;
             let password = match &admin.admin_user {
                 Some(_) => {
@@ -267,7 +308,20 @@ async fn server(pool: &sqlx::MySqlPool, vault: &Vault, command: ServerCommand) -
                 None => None,
             };
             let login = admin.admin_user.as_deref().zip(password.as_deref());
-            let id = db::add_server(pool, vault, &name, &url, interval, login).await?;
+            let server_type = match server_type {
+                Type::Dnas => ServerType::Dnas,
+                Type::Icecast2 => ServerType::Icecast2,
+                Type::Shoutcast2 => ServerType::Shoutcast2,
+                Type::Steamcast => ServerType::Steamcast,
+            };
+            let new = NewServer {
+                name: &name,
+                server_type,
+                base_url: &url,
+                interval_s: interval,
+                admin: login,
+            };
+            let id = db::add_server(pool, vault, new).await?;
             println!("added server {id}: {name} ({url})");
         }
         ServerCommand::SetAdmin { server, user } => {
@@ -276,9 +330,40 @@ async fn server(pool: &sqlx::MySqlPool, vault: &Vault, command: ServerCommand) -
             db::set_admin(pool, vault, &server, &user, &read_password("Admin password")?).await?;
             println!("admin login saved for {}", server.name);
         }
+        ServerCommand::SetBanFile { server, target } => {
+            let server = db::find_server(pool, &server).await?;
+            db::set_ban_file(pool, &server, &target).await?;
+            println!("ban file saved for {}", server.name);
+        }
         ServerCommand::Enable { server } => set_enabled(pool, &server, true).await?,
         ServerCommand::Disable { server } => set_enabled(pool, &server, false).await?,
     }
+    Ok(())
+}
+
+async fn rule(pool: &sqlx::MySqlPool, command: RuleCommand) -> Result<()> {
+    let (kind, rule) = match command {
+        RuleCommand::Ban(rule) => ("ban", rule),
+        RuleCommand::Reserve(rule) => ("reserve", rule),
+        RuleCommand::List => {
+            for r in rules::list(pool).await? {
+                let server = r.server_id.map_or("all servers".into(), |id| format!("server {id}"));
+                println!("{:>4} {:7} {:18} {server}  {}", r.id, r.kind, r.address, r.note);
+            }
+            return Ok(());
+        }
+        RuleCommand::Remove { id } => {
+            rules::remove(pool, id).await?;
+            println!("removed rule {id}");
+            return Ok(());
+        }
+    };
+    let server = match rule.server {
+        Some(name) => Some(db::find_server(pool, &name).await?.id),
+        None => None,
+    };
+    let id = rules::add(pool, kind, &rule.address, server, &rule.note).await?;
+    println!("added rule {id}; servers are updated while `statsmand run` or the app is active");
     Ok(())
 }
 

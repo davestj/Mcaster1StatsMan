@@ -28,13 +28,13 @@ section:not(.tiles) { background: var(--surface); border: 1px solid var(--line);
 .error { color: var(--critical); flex-basis: 100%; }
 .error:empty { display: none; }
 .scroll { overflow-x: auto; margin-top: 8px; }
-button, input { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; }
+button, input, select { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; }
 button { cursor: pointer; }
 button:hover { border-color: var(--muted); }
 button.primary { background: #1b64be; border-color: #1b64be; color: #ffffff; }
 :focus-visible { outline: 2px solid var(--series); outline-offset: 1px; }
 label { display: grid; gap: 2px; color: var(--muted); font-size: 12px; }
-label input { font-size: 14px; color: var(--text); }
+label input, label select { font-size: 14px; color: var(--text); }
 label.check { display: flex; align-items: center; gap: 6px; padding: 8px 0; }
 #login { max-width: 320px; margin: 15vh auto; padding: 24px; display: grid; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
 #server-form { margin-top: 12px; }

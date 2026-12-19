@@ -86,6 +86,8 @@ let selected = null; // {kind: 'servers' | 'mounts', id}
 let hours = 6;
 let asTable = false;
 
+const TYPES = { dnas: 'Mcaster1DNAS', icecast2: 'Icecast2', shoutcast2: 'SHOUTcast v2', steamcast: 'Steamcast' };
+
 function status(server) {
   const [cls, text] = !server.enabled ? ['', 'Disabled']
     : server.error ? ['bad', 'Down']
@@ -111,13 +113,15 @@ function render() {
   $('#collect').textContent = state.collecting ? 'Stop collecting' : 'Start collecting';
   table($('#servers'), [
     ['Server', s => pick('servers', s, s.name)],
+    ['Type', s => TYPES[s.type], 'nowrap'],
     ['Status', status, 'nowrap'],
     ['Listeners', s => count(s.error ? null : s.listeners), 'num'],
     ['Live mounts', s => count(s.error ? null : s.mounts.filter(m => m.live).length), 'num'],
     ['Address', s => s.url],
     ['Every', s => `${s.interval_s}s`, 'num'],
-    ['Listener IPs', s => s.admin_user ? 'Collected' : 'Needs admin login'],
+    ['Listener IPs', s => s.type === 'steamcast' ? 'Not available' : s.admin_user ? 'Collected' : 'Needs admin login'],
     ['Last answer', s => when(s.last_ok), 'nowrap'],
+    ['', s => el('button', { textContent: 'Edit', onclick: () => openServerForm(s) }), 'nowrap'],
     ['', s => el('button', { textContent: s.enabled ? 'Disable' : 'Enable', onclick: () => change(`/servers/${s.id}`, 'PATCH', { enabled: !s.enabled }) })],
   ], state.servers, 'No servers yet. Add one to start collecting.', isSelected('servers'));
 
@@ -146,11 +150,45 @@ async function change(path, method, body) {
 }
 
 $('#collect').addEventListener('click', () => change('/collector', 'POST', { running: !state.collecting }));
-$('#add').addEventListener('click', () => { $('#server-form').hidden = !$('#server-form').hidden; });
-onSubmit($('#server-form'), async form => {
-  await api('/servers', { method: 'POST', body: { ...form, interval_s: Number(form.interval_s) } });
-  $('#server-form').reset();
-  $('#server-form').hidden = true;
+const serverForm = $('#server-form');
+let editing = null; // the server being changed, or null when adding one
+
+function openServerForm(server) {
+  editing = server;
+  serverForm.reset();
+  serverForm.hidden = false;
+  serverForm.querySelector('.error').textContent = '';
+  const { name, type, url, admin_password } = serverForm.elements;
+  for (const field of [name, type, url]) field.disabled = server !== null;
+  admin_password.placeholder = server?.admin_user ? 'unchanged' : '';
+  if (server) {
+    for (const key of ['name', 'type', 'url', 'interval_s', 'admin_user', 'ban_file']) {
+      serverForm.elements[key].value = server[key] ?? '';
+    }
+  }
+  updateBanField();
+  serverForm.scrollIntoView({ block: 'nearest' });
+}
+
+function updateBanField() {
+  const { type, ban_file } = serverForm.elements;
+  ban_file.closest('label').hidden = !['dnas', 'icecast2'].includes(type.value);
+}
+
+serverForm.elements.type.addEventListener('change', updateBanField);
+$('#add').addEventListener('click', () => openServerForm(null));
+$('#cancel').addEventListener('click', () => { serverForm.hidden = true; });
+onSubmit(serverForm, async form => {
+  form.interval_s = Number(form.interval_s);
+  if (editing && !form.admin_password) {
+    // Changing only the user name needs the password too.
+    if (form.admin_user === (editing.admin_user ?? '')) delete form.admin_user;
+    delete form.admin_password;
+  }
+  if (editing && !['dnas', 'icecast2'].includes(editing.type)) delete form.ban_file;
+  if (editing) await api(`/servers/${editing.id}`, { method: 'PATCH', body: form });
+  else await api('/servers', { method: 'POST', body: form });
+  serverForm.hidden = true;
   await refresh();
 });
 
@@ -266,7 +304,7 @@ onSubmit($('#search'), searchListeners);
 async function searchListeners() {
   const form = new FormData($('#search'));
   const rows = await api(`/listeners?${new URLSearchParams({ ip: form.get('ip'), online: form.has('online') })}`);
-  const noLogin = state.servers.filter(s => !s.admin_user).map(s => s.name);
+  const noLogin = state.servers.filter(s => !s.admin_user && s.type !== 'steamcast').map(s => s.name);
   $('#listener-note').textContent = [
     rows.length === 500 ? 'Showing the newest 500.' : `${number.format(rows.length)} found.`,
     noLogin.length ? `Not collected without an admin login: ${noLogin.join(', ')}.` : '',
@@ -283,8 +321,44 @@ async function searchListeners() {
     ['Client ID', r => String(r.client_id), 'num'],
     ['Last seen', r => when(r.last_seen), 'nowrap'],
     ['Lag (bytes)', r => count(r.lag), 'num'],
+    ['', r => el('button', { textContent: 'Ban', onclick: () => startRule('ban', r.ip) }), 'nowrap'],
+    ['', r => el('button', { textContent: 'Reserve', onclick: () => startRule('reserve', r.ip) }), 'nowrap'],
   ], rows, 'No listeners found.');
 }
+
+async function loadRules() {
+  const select = $('#rule-form').elements.server_id;
+  const chosen = select.value;
+  select.replaceChildren(new Option('All servers', ''), ...state.servers.map(s => new Option(s.name, s.id)));
+  select.value = chosen;
+  const names = Object.fromEntries(state.servers.map(s => [s.id, s.name]));
+  table($('#rules'), [
+    ['Address', r => r.address, 'nowrap'],
+    ['Rule', r => r.kind === 'ban' ? 'Banned' : 'Reserved slot', 'nowrap'],
+    ['Server', r => r.server_id ? names[r.server_id] : 'All servers'],
+    ['State', r => el('div', {}, ...r.state.map(s => el('div', {},
+      el('span', { className: `status ${s.active ? 'good' : ''}`, textContent: `${s.server}: ${s.active ? 'active' : s.problem ? 'not active' : 'waiting'}` }),
+      s.problem ? el('div', { className: 'muted', textContent: s.problem }) : null)))],
+    ['Note', r => r.note],
+    ['Added', r => when(r.created), 'nowrap'],
+    ['', r => el('button', { textContent: 'Remove', onclick: async () => { await change(`/rules/${r.id}`, 'DELETE'); await loadRules(); } })],
+  ], await api('/rules'), 'No bans or reserved slots yet.');
+}
+
+function startRule(kind, address) {
+  showView('access');
+  const { elements } = $('#rule-form');
+  elements.kind.value = kind;
+  elements.address.value = address;
+  elements.note.focus();
+}
+
+onSubmit($('#rule-form'), async form => {
+  await api('/rules', { method: 'POST', body: { ...form, server_id: form.server_id ? Number(form.server_id) : null } });
+  $('#rule-form').elements.address.value = '';
+  $('#rule-form').elements.note.value = '';
+  await loadRules();
+});
 
 async function loadUploads() {
   const update = (u, body) => async () => {
@@ -323,15 +397,13 @@ async function loadEvents() {
   ], await api('/events'), 'Nothing has happened yet.');
 }
 
-$('nav').addEventListener('click', e => {
-  const view = e.target.dataset.view;
-  if (!view) return;
-  for (const b of $('nav').children) b === e.target ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+function showView(view) {
+  for (const b of $('nav').children) b.dataset.view === view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   for (const m of document.querySelectorAll('main')) m.hidden = m.id !== view;
-  if (view === 'listeners') searchListeners();
-  if (view === 'uploads') loadUploads();
-  if (view === 'log') loadEvents();
-});
+  ({ listeners: searchListeners, access: loadRules, uploads: loadUploads, log: loadEvents })[view]?.();
+}
+
+$('nav').addEventListener('click', e => { if (e.target.dataset.view) showView(e.target.dataset.view); });
 
 // ---- live updates ----
 
@@ -340,6 +412,7 @@ async function refresh() {
   if (!selected && state.servers.length) selected = { kind: 'servers', id: state.servers[0].id };
   render();
   if (!$('#uploads').hidden) loadUploads().catch(() => {});
+  if (!$('#access').hidden) loadRules().catch(() => {});
   // Redrawing under the pointer is annoying, and long ranges barely change.
   const every = hours <= 6 ? 25 : 300;
   if (Date.now() / 1000 - historyLoaded > every && !$('#charts').matches(':hover')) await loadHistory();

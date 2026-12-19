@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{FromRow, MySqlPool};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -69,7 +70,7 @@ pub struct NewUpload<'a> {
 
 /// Splits "host:/path". Only plain characters are allowed, because the path
 /// passes through sftp's command language and, for scp, the remote shell.
-fn parse_target(target: &str) -> Result<(Option<&str>, &str)> {
+pub fn parse_target(target: &str) -> Result<(Option<&str>, &str)> {
     // C:\... and C:/... are local Windows paths, not hosts.
     let drive = target.as_bytes().get(1) == Some(&b':') && cfg!(windows);
     let Some((host, path)) = target.split_once(':').filter(|_| !drive) else {
@@ -274,7 +275,7 @@ impl Publisher {
         let work = self.scratch()?;
         let file = work.0.join("page");
         std::fs::write(&file, &text)?;
-        self.deliver(upload, &file, &upload.path, "664", PAGE_TIMEOUT).await?;
+        self.deliver(&upload.into(), &file, &upload.path, "664", PAGE_TIMEOUT).await?;
         Ok(text.len() as u64)
     }
 
@@ -292,8 +293,46 @@ impl Publisher {
         let day = chrono::Local::now().format("%a").to_string().to_lowercase();
         let name = format!("{}-{day}.sql.gz", self.config.database.name);
         let path = format!("{}/{name}", upload.path.trim_end_matches('/'));
-        self.deliver(upload, &file, &path, "600", BACKUP_TIMEOUT).await?;
+        self.deliver(&upload.into(), &file, &path, "600", BACKUP_TIMEOUT).await?;
         Ok(size)
+    }
+
+    /// Reads a small text file from "host:/path" or "/path"; None if missing.
+    pub async fn fetch_text(&self, target: &str) -> Result<Option<String>> {
+        let (host, path) = parse_target(target)?;
+        let Some(host) = host else {
+            return match std::fs::read_to_string(path) {
+                Ok(text) => Ok(Some(text)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e).with_context(|| format!("cannot read {path}")),
+            };
+        };
+        let work = self.scratch()?;
+        let file = work.0.join("fetched");
+        let local = file.to_str().context("the data folder has an unusual name")?;
+        let batch = format!("get {path} \"{local}\"\n");
+        match self.ssh_tool("sftp", &["-b", "-", "--", host], &batch, PAGE_TIMEOUT).await {
+            Ok(()) => Ok(Some(std::fs::read_to_string(&file)?)),
+            // Any other problem must not look like an empty file.
+            Err(e)
+                if {
+                    let e = format!("{e:#}");
+                    e.contains("File \"") && e.contains("not found")
+                } =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn send_text(&self, target: &str, text: &str) -> Result<()> {
+        let (host, path) = parse_target(target)?;
+        let work = self.scratch()?;
+        let file = work.0.join("text");
+        std::fs::write(&file, text)?;
+        let to = Destination { host, scp: false, make_folder: false };
+        self.deliver(&to, &file, path, "664", PAGE_TIMEOUT).await
     }
 
     /// Removes working folders left behind by a crash; they may hold a backup.
@@ -311,7 +350,9 @@ impl Publisher {
 
     /// Private working folder, deleted when dropped.
     fn scratch(&self) -> Result<Scratch> {
-        let dir = self.data_dir.join(format!("work-{}", std::process::id()));
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = self.data_dir.join(format!("work-{}-{number}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         let scratch = Scratch(dir);
@@ -323,7 +364,7 @@ impl Publisher {
     /// Writes to a temporary name, then renames, so visitors never see half a file.
     async fn deliver(
         &self,
-        upload: &Upload,
+        to: &Destination<'_>,
         file: &Path,
         path: &str,
         mode: &str,
@@ -333,22 +374,21 @@ impl Publisher {
             .rsplit_once('/')
             .map_or((".", path), |(f, n)| (if f.is_empty() { "/" } else { f }, n));
         let partial = format!("{}/.{name}.part", folder.trim_end_matches('/'));
-        let backup = upload.kind == "backup";
-        let Some(host) = &upload.host else {
-            return deliver_locally(file, Path::new(path), mode, backup);
+        let Some(host) = to.host else {
+            return deliver_locally(file, Path::new(path), mode, to.make_folder);
         };
         // Checked when added, and again in case the database was edited.
         parse_target(&format!("{host}:{path}"))?;
         let local = file.to_str().context("the data folder has an unusual name")?;
         ensure!(!local.contains(['"', '\\', '\n']), "the data folder has an unusual name");
-        if upload.method == "scp" {
+        if to.scp {
             self.ssh_tool("scp", &["-p", "--", local, &format!("{host}:{partial}")], "", limit)
                 .await?;
             let command = format!("chmod {mode} {partial} && mv -f {partial} {path}");
             self.ssh_tool("ssh", &["--", host, &command], "", limit).await
         } else {
             // "-" in front means: carry on if this fails (the folder exists).
-            let mkdir = if backup { format!("-mkdir {folder}\n") } else { String::new() };
+            let mkdir = if to.make_folder { format!("-mkdir {folder}\n") } else { String::new() };
             let batch = format!(
                 "{mkdir}put \"{local}\" {partial}\nchmod {mode} {partial}\nrename {partial} {path}\n"
             );
@@ -386,6 +426,18 @@ impl Publisher {
             bail!("{tool} failed: {}", message.join("; "));
         }
         Ok(())
+    }
+}
+
+struct Destination<'a> {
+    host: Option<&'a str>,
+    scp: bool,
+    make_folder: bool,
+}
+
+impl<'a> From<&'a Upload> for Destination<'a> {
+    fn from(u: &'a Upload) -> Self {
+        Self { host: u.host.as_deref(), scp: u.method == "scp", make_folder: u.kind == "backup" }
     }
 }
 

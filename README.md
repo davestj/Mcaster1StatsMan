@@ -1,6 +1,6 @@
 # Mcaster1StatsMan
 
-Collects stats from Mcaster1DNAS servers into MariaDB. Successor to CastIt and scastd.
+Collects stats from Mcaster1DNAS, Icecast2, SHOUTcast v2 and Steamcast servers into MariaDB. Successor to CastIt and scastd.
 
 ## Use
 
@@ -54,6 +54,37 @@ The web page only answers on this computer by default. To open it up, add this t
 listen = "0.0.0.0:8943"
 names = ["stats.example.com"]   # or set cert and key to use a real certificate
 ```
+
+## Servers
+
+Add servers with **Add server** on the Overview screen, in the web page or the desktop app, or:
+
+```bash
+statsmand server add "My Icecast" http://host:8000 --type icecast2 --admin-user admin
+```
+
+Types: `dnas` (default), `icecast2`, `shoutcast2` (admin user is `admin`), `steamcast`.
+
+| | Stats | Listener IPs, kick | Ban | Reserve a slot |
+|---|---|---|---|---|
+| Mcaster1DNAS | yes | admin login | ban file | not supported by DNAS yet |
+| Icecast2 | yes, more with login | admin login | ban file | no |
+| SHOUTcast v2 | yes | admin login | yes | yes |
+| Steamcast | yes | no | no | no |
+
+## Bans and reserved slots
+
+Use the **Bans** screen, the buttons in the listener list, or `statsmand rule ban 192.0.2.7`.
+Ranges are written `192.0.2.0/24`.
+
+DNAS and Icecast2 block addresses listed in a file on their own machine:
+
+1. Set it in the server's config, for DNAS `ban-file: /path/banned_ips.txt` under `paths`.
+2. Tell StatsMan: `statsmand server set-ban-file "My DNAS" myhost:/path/banned_ips.txt`
+   (or Edit on the Overview screen). It is updated over SFTP, like uploads.
+
+StatsMan only changes the lines between its own markers. Without a ban file, banned listeners
+are still kicked each time they are seen, but can reconnect.
 
 ## Web pages
 

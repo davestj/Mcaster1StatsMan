@@ -6,14 +6,15 @@ use crate::auth::{self, User};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Extension, Json, Router, middleware};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
+use statsman_core::db::{NewServer, ServerType};
 use statsman_core::report::{Report, plain_ip};
-use statsman_core::{db, dnas, publish};
+use statsman_core::{db, dnas, publish, rules as access};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -87,6 +88,8 @@ fn routes() -> Router<App> {
         .route("/mounts/{id}/songs", get(songs))
         .route("/report", get(report))
         .route("/listeners", get(listeners))
+        .route("/rules", get(rules).post(add_rule))
+        .route("/rules/{id}", delete(remove_rule))
         .route("/uploads", get(uploads))
         .route("/uploads/{id}", patch(change_upload))
         .route("/uploads/{id}/preview", get(preview))
@@ -167,7 +170,8 @@ async fn overview(State(app): State<App>) -> ApiResult {
         .into_iter()
         .map(|s| {
             json!({
-                "id": s.id, "name": s.name, "url": s.base_url, "enabled": s.enabled,
+                "id": s.id, "name": s.name, "type": s.server_type, "url": s.base_url,
+                "ban_file": s.ban_file, "rules_error": s.rules_error, "enabled": s.enabled,
                 "interval_s": s.poll_interval_s, "admin_user": s.admin_user,
                 "last_ok": s.last_ok_at.map(|t| t.timestamp()), "error": s.last_error,
                 "listeners": s.listeners, "mounts": mounts.remove(&s.id).unwrap_or_default(),
@@ -194,20 +198,39 @@ async fn set_collector(State(app): State<App>, Json(c): Json<CollectorChange>) -
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NewServer {
+struct AddServer {
     name: String,
+    #[serde(default = "dnas_type", rename = "type")]
+    server_type: ServerType,
+    ban_file: Option<String>,
     url: String,
     interval_s: u32,
     admin_user: Option<String>,
     admin_password: Option<String>,
 }
 
-async fn add_server(State(app): State<App>, Json(s): Json<NewServer>) -> ApiResult {
+fn dnas_type() -> ServerType {
+    ServerType::Dnas
+}
+
+async fn add_server(State(app): State<App>, Json(s): Json<AddServer>) -> ApiResult {
     let url = dnas::normalize_url(&s.url).map_err(bad)?;
     let admin = admin_login(&s.admin_user, &s.admin_password)?;
-    let id = db::add_server(&app.db, &app.vault, &s.name, &url, s.interval_s, admin)
-        .await
-        .map_err(bad)?;
+    let ban_file = s.ban_file.as_deref().unwrap_or("").trim();
+    if !ban_file.is_empty() {
+        publish::parse_target(ban_file).map_err(bad)?;
+    }
+    let new = NewServer {
+        name: &s.name,
+        server_type: s.server_type,
+        base_url: &url,
+        interval_s: s.interval_s,
+        admin,
+    };
+    let id = db::add_server(&app.db, &app.vault, new).await.map_err(bad)?;
+    if let Some(server) = db::server_by_id(&app.db, id).await? {
+        db::set_ban_file(&app.db, &server, ban_file).await.map_err(bad)?;
+    }
     app.updates.send_modify(|n| *n += 1);
     Ok(Json(json!({ "id": id })))
 }
@@ -226,6 +249,7 @@ fn admin_login<'a>(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServerChange {
+    ban_file: Option<String>,
     enabled: Option<bool>,
     interval_s: Option<u32>,
     admin_user: Option<String>,
@@ -239,6 +263,9 @@ async fn change_server(
 ) -> ApiResult {
     let server = db::server_by_id(&app.db, id).await?.ok_or(ApiError::NotFound)?;
     let admin = admin_login(&c.admin_user, &c.admin_password)?;
+    if let Some(target) = &c.ban_file {
+        db::set_ban_file(&app.db, &server, target).await.map_err(bad)?;
+    }
     if let Some(interval) = c.interval_s {
         db::set_interval(&app.db, id, interval).await.map_err(bad)?;
     }
@@ -442,6 +469,62 @@ fn ip_range(text: &str) -> Option<(Ipv6Addr, Ipv6Addr)> {
     let host = u128::MAX.checked_shr(bits).unwrap_or(0);
     let n = u128::from(address);
     Some(((n & !host).into(), (n | host).into()))
+}
+
+async fn rules(State(app): State<App>) -> ApiResult {
+    let servers = db::enabled_servers(&app.db).await?;
+    let applied: Vec<(u32, String, String)> =
+        sqlx::query_as("SELECT server_id, kind, address FROM ip_rules_applied")
+            .fetch_all(&app.db)
+            .await?;
+    let errors: HashMap<u32, Option<String>> =
+        db::server_statuses(&app.db).await?.into_iter().map(|s| (s.id, s.rules_error)).collect();
+    let rows: Vec<Value> = access::list(&app.db)
+        .await?
+        .into_iter()
+        .map(|r| {
+            let state: Vec<Value> = servers
+                .iter()
+                .filter(|s| r.server_id.is_none_or(|id| id == s.id))
+                .map(|s| {
+                    let active = applied
+                        .iter()
+                        .any(|(id, kind, a)| *id == s.id && *kind == r.kind && *a == r.address);
+                    let problem = access::limitation(s, &r.kind)
+                        .map(str::to_string)
+                        .or_else(|| errors.get(&s.id).cloned().flatten());
+                    json!({ "server": s.name, "active": active, "problem": problem })
+                })
+                .collect();
+            json!({
+                "id": r.id, "kind": r.kind, "address": r.address, "note": r.note,
+                "server_id": r.server_id, "created": r.created_at.timestamp(), "state": state,
+            })
+        })
+        .collect();
+    Ok(Json(json!(rows)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewRule {
+    kind: String,
+    address: String,
+    server_id: Option<u32>,
+    #[serde(default)]
+    note: String,
+}
+
+async fn add_rule(State(app): State<App>, Json(r): Json<NewRule>) -> ApiResult {
+    let id = access::add(&app.db, &r.kind, &r.address, r.server_id, &r.note).await.map_err(bad)?;
+    app.updates.send_modify(|n| *n += 1);
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn remove_rule(State(app): State<App>, Path(id): Path<u32>) -> ApiResult {
+    access::remove(&app.db, id).await.map_err(bad)?;
+    app.updates.send_modify(|n| *n += 1);
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// New uploads can only be added on the command line: they write files with

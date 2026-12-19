@@ -23,6 +23,7 @@
     <nav>
       <button data-view="overview" aria-current="page">Overview</button>
       <button data-view="listeners">Listeners</button>
+      <button data-view="access">Bans</button>
       <button data-view="uploads">Uploads</button>
       <button data-view="log">Log</button>
     </nav>
@@ -38,11 +39,21 @@
       <div class="row"><h2>Servers</h2><span class="grow"></span><button id="add">Add server</button></div>
       <form id="server-form" class="row" hidden>
         <label>Name <input name="name" required maxlength="100"></label>
+        <label>Type
+          <select name="type">
+            <option value="dnas">Mcaster1DNAS</option>
+            <option value="icecast2">Icecast2</option>
+            <option value="shoutcast2">SHOUTcast v2</option>
+            <option value="steamcast">Steamcast</option>
+          </select>
+        </label>
         <label>URL <input name="url" required placeholder="https://dnas.example.com:9443"></label>
         <label>Poll every (s) <input name="interval_s" type="number" min="10" max="3600" value="30" required></label>
         <label>Admin user <input name="admin_user" autocomplete="off" placeholder="for listener IPs"></label>
         <label>Admin password <input name="admin_password" type="password" autocomplete="new-password"></label>
+        <label>Ban file on the server <input name="ban_file" placeholder="host:/path/banned_ips.txt"></label>
         <button class="primary">Save</button>
+        <button type="button" id="cancel">Cancel</button>
         <p class="error" role="alert"></p>
       </form>
       <div class="scroll"><table id="servers"></table></div>
@@ -80,6 +91,23 @@
       </form>
       <p id="listener-note" class="muted"></p>
       <div class="scroll"><table id="sessions"></table></div>
+    </section>
+  </main>
+
+  <main id="access" hidden>
+    <section>
+      <h2>Bans and reserved slots</h2>
+      <form id="rule-form" class="row">
+        <label>Rule
+          <select name="kind"><option value="ban">Ban</option><option value="reserve">Reserve a slot</option></select>
+        </label>
+        <label>IP address or range <input name="address" required placeholder="192.0.2.7 or 192.0.2.0/24"></label>
+        <label>Server <select name="server_id"></select></label>
+        <label>Note <input name="note" maxlength="255"></label>
+        <button class="primary">Add</button>
+        <p class="error" role="alert"></p>
+      </form>
+      <div class="scroll"><table id="rules"></table></div>
     </section>
   </main>
 

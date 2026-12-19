@@ -1,8 +1,8 @@
 //! Polls every enabled server on its own schedule and stores the results.
 
 use crate::crypto::Vault;
-use crate::db::{self, Server};
-use crate::dnas::{Client, Listener, Mount, MountInfo, Status};
+use crate::db::{self, Server, ServerType};
+use crate::dnas::{Client, Listener, Login, Mount, MountInfo, Status};
 use crate::maintenance;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -225,7 +225,9 @@ impl Collector {
     /// One poll: all network work first, then one database transaction.
     /// `state` only changes if the transaction was saved.
     pub async fn poll(&self, server: &Server, state: &mut State) -> Result<Outcome> {
-        let fetched = self.client.status(&server.base_url).await;
+        let login = server.login(&self.vault);
+        let known = login.as_ref().ok().and_then(Option::as_ref);
+        let fetched = self.client.status(server.server_type, &server.base_url, known).await;
         let now = Utc::now();
         let mut next = state.clone();
         let (status, elapsed) = match fetched {
@@ -240,7 +242,7 @@ impl Collector {
             }
         };
         let (audience, listener_error) =
-            tokio::time::timeout(AUDIENCE_TIMEOUT, self.fetch_audience(server, &status))
+            tokio::time::timeout(AUDIENCE_TIMEOUT, self.fetch_audience(server, login, &status))
                 .await
                 .unwrap_or_else(|_| (HashMap::new(), Some("listener details: too slow".into())));
 
@@ -276,14 +278,13 @@ impl Collector {
     async fn fetch_audience(
         &self,
         server: &Server,
+        login: Result<Option<Login>>,
         status: &Status,
     ) -> (HashMap<String, Vec<Listener>>, Option<String>) {
         let mut audience = HashMap::new();
-        let (Some(user), Some(sealed)) = (&server.admin_user, &server.admin_password_enc) else {
-            return (audience, None);
-        };
-        let password = match self.vault.decrypt(sealed, &server.base_url) {
-            Ok(password) => password,
+        let login = match login {
+            Ok(Some(login)) if server.server_type != ServerType::Steamcast => login,
+            Ok(_) => return (audience, None),
             Err(e) => return (audience, Some(format!("{e:#}"))),
         };
         for m in &status.mounts {
@@ -292,7 +293,7 @@ impl Collector {
                 audience.insert(name.clone(), Vec::new());
                 continue;
             }
-            match self.client.listeners(&server.base_url, name, user, &password).await {
+            match self.client.listeners(server, name, &login).await {
                 Ok(list) => {
                     audience.insert(name.clone(), list);
                 }

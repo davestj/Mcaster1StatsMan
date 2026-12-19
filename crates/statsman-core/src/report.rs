@@ -2,6 +2,7 @@
 //! Templates get everything we know except passwords.
 //! SPOI: that includes listener IPs (see SPOI.md).
 
+use crate::db::ServerType;
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local, TimeDelta, Utc};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind};
@@ -61,6 +62,7 @@ struct Totals {
 struct ServerView {
     id: u32,
     name: String,
+    server_type: ServerType,
     url: String,
     build: String,
     /// When the server process started.
@@ -162,6 +164,8 @@ struct ServerRow {
     up: bool,
     polls: i64,
     polls_up: i64,
+    #[sqlx(try_from = "String")]
+    server_type: ServerType,
     base_url: String,
     build: Option<String>,
     server_start: Option<DateTime<Utc>>,
@@ -273,7 +277,7 @@ impl Report {
             "SELECT s.id, s.name,
                 COALESCE(s.last_error IS NULL AND s.last_ok_at >
                   UTC_TIMESTAMP() - INTERVAL (3 * s.poll_interval_s + 30) SECOND, FALSE) AS up,
-                s.base_url, s.build, s.server_start, s.last_ok_at, s.last_error, s.admin_user,
+                s.server_type, s.base_url, s.build, s.server_start, s.last_ok_at, s.last_error, s.admin_user,
                 s.poll_interval_s,
                 (SELECT data FROM server_latest d WHERE d.server_id = s.id) AS data,
                 COUNT(x.ts) AS polls, CAST(COALESCE(SUM(x.up), 0) AS SIGNED) AS polls_up
@@ -356,6 +360,7 @@ impl Report {
                 let own = || views.iter().filter(|m| m.server == s.name);
                 ServerView {
                     id: s.id,
+                    server_type: s.server_type,
                     url: s.base_url,
                     build: s.build.unwrap_or_default(),
                     started: s.server_start.map(|t| t.timestamp()),
@@ -641,6 +646,7 @@ mod tests {
             totals: Totals { listeners: 1234, mounts: 2, servers: 1, servers_up: 1 },
             servers: vec![ServerView {
                 id: 1,
+                server_type: ServerType::Dnas,
                 url: "https://x".into(),
                 build: EVIL.into(),
                 started: None,
