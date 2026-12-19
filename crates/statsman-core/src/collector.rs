@@ -536,10 +536,11 @@ async fn upsert_mount(
     live: bool,
 ) -> sqlx::Result<u32> {
     sqlx::query(
-        "INSERT INTO mounts (server_id, mount, is_live, mount_type, stream_name, description,
+        "INSERT INTO mounts (server_id, mount, is_live, is_public, mount_type, stream_name, description,
            genre, content_type, listen_url, bitrate_kbps, samplerate, channels, max_listeners, icy2)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), is_live = VALUES(is_live),
+           is_public = VALUES(is_public),
            mount_type = VALUES(mount_type), stream_name = VALUES(stream_name),
            description = VALUES(description), genre = VALUES(genre),
            content_type = VALUES(content_type), listen_url = VALUES(listen_url),
@@ -550,6 +551,7 @@ async fn upsert_mount(
     .bind(server_id)
     .bind(clip(&m.mount, 255))
     .bind(live)
+    .bind(m.public)
     .bind(clip(&m.mount_type, 50))
     .bind(clip(&m.stream_name, 255))
     .bind(clip(&m.description, 500))

@@ -1,0 +1,7 @@
+{
+  "updated": {{ updated }},
+  "totals": {{ totals }},
+  "servers": {{ servers }},
+  "mounts": {{ mounts }},
+  "hours": {{ hours }}
+}

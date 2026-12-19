@@ -66,7 +66,8 @@ pub async fn setup(config: &Database) -> Result<MySqlPool> {
     // Config::load only lets letters, digits and _ through in the name.
     let sql = format!("CREATE DATABASE IF NOT EXISTS `{}` CHARACTER SET utf8mb4", config.name);
     sqlx::query(AssertSqlSafe(sql)).execute(&mut conn).await?;
-    conn.close().await?;
+    // The server may hang up first, which close() reports as an error.
+    let _ = conn.close().await;
     let pool = connect(config).await?;
     sqlx::migrate!("../../migrations").run(&pool).await.context("cannot update the tables")?;
     Ok(pool)

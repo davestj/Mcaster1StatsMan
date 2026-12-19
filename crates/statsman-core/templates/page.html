@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>Station stats: {{ totals.listeners|number }} listening</title>
+<style>
+  :root { color-scheme: light dark; --page: #f5f5f4; --card: #fff; --line: #e4e4e2; --text: #191919; --muted: #666; --bar: #257de0; }
+  @media (prefers-color-scheme: dark) { :root { --page: #101010; --card: #191919; --line: #333; --text: #efefef; --muted: #9c9c9c; --bar: #338ced; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, sans-serif; overflow-wrap: break-word; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px; }
+  h1 { font-size: 26px; margin: 0; }
+  h2 { font-size: 18px; margin: 32px 0 12px; }
+  h3 { font-size: 16px; margin: 0; }
+  p { margin: 4px 0; }
+  .muted, summary { color: var(--muted); font-size: 13px; }
+  .totals { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 20px 0 0; }
+  .totals b { display: block; font-size: 32px; line-height: 1.2; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
+  .head { display: flex; gap: 12px; justify-content: space-between; }
+  .head > :first-child { min-width: 0; }
+  .count { text-align: right; white-space: nowrap; }
+  .count b { font-size: 20px; }
+  .song { margin: 10px 0; }
+  a { color: inherit; text-underline-offset: 3px; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; }
+  ol { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; }
+  li { padding: 2px 0; }
+  time { color: var(--muted); margin-right: 8px; }
+  svg { display: block; width: 100%; height: 120px; fill: var(--bar); }
+  .axis { display: flex; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 4px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  tr:last-child td { border: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Station stats</h1>
+  <p class="muted">Updated {{ updated|date("%b %e, %Y %H:%M") }}</p>
+  <div class="totals">
+    <div><b>{{ totals.listeners|number }}</b>listening now</div>
+    <div><b>{{ totals.mounts }}</b>live streams</div>
+  </div>
+
+  {%- if hours|length > 1 %}
+  <h2>Listeners, last 24 hours</h2>
+  <div class="card">
+    <svg viewBox="0 0 {{ hours|length * 10 }} 100" preserveAspectRatio="none" role="img" aria-label="Average listeners per hour">
+    {%- for h in hours %}
+      <rect x="{{ loop.index0 * 10 + 1 }}" y="{{ 100 - h.percent }}" width="8" height="{{ h.percent }}"><title>{{ h.start|date("%H:%M") }}: {{ h.listeners|round(1) }} listeners</title></rect>
+    {%- endfor %}
+    </svg>
+    <div class="axis muted"><span>{{ hours[0].start|date("%H:%M") }}</span><span>Busiest hour: {{ hours|map(attribute="listeners")|max|round(1) }} listeners</span><span>{{ hours[-1].start|date("%H:%M") }}</span></div>
+  </div>
+  {%- endif %}
+
+  <h2>On air</h2>
+  <div class="grid">
+  {%- for m in mounts %}
+    <article class="card">
+      <div class="head">
+        <div>
+          <h3>{{ m.name }}</h3>
+          <p class="muted">{{ [m.genre, m.codec, (m.bitrate ~ " kbps") if m.bitrate else ""]|select|join(" · ") }}</p>
+        </div>
+        <div class="count"><b>{{ m.listeners|number }}</b><p class="muted">peak {{ m.peak|number }}</p></div>
+      </div>
+      <p class="song">{{ m.title or "No song information" }}</p>
+      {%- if m.listen_url %}
+      <a href="{{ m.listen_url }}">Listen</a>
+      {%- endif %}
+      {%- if m.songs %}
+      <details>
+        <summary>Recently played</summary>
+        <ol>
+        {%- for s in m.songs %}
+          <li><time>{{ s.started|date("%H:%M") }}</time>{{ s.title }}</li>
+        {%- endfor %}
+        </ol>
+      </details>
+      {%- endif %}
+    </article>
+  {%- else %}
+    <p>No stations are live right now.</p>
+  {%- endfor %}
+  </div>
+
+  {%- if servers|length > 1 %}
+  <h2>Servers</h2>
+  <div class="card">
+    <table>
+      <tr><th>Server</th><th>Status</th><th>Listeners</th><th>Uptime, 24 hours</th></tr>
+      {%- for s in servers %}
+      <tr><td>{{ s.name }}</td><td>{{ "Up" if s.up else "Down" }}</td><td>{{ s.listeners|number }}</td><td>{{ (s.uptime|round(1) ~ "%") if s.uptime is not none else "–" }}</td></tr>
+      {%- endfor %}
+    </table>
+  </div>
+  {%- endif %}
+</main>
+</body>
+</html>

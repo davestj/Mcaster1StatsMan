@@ -1,4 +1,7 @@
 # Servers are stored in the database.
+
+# ssh_config = "/path/ssh_config"   # for uploads, instead of ~/.ssh/config
+
 [database]
 host = "localhost"
 port = 3306

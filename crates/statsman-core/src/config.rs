@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub database: Database,
     pub web: Web,
+    /// Use this ssh config for uploads instead of ~/.ssh/config.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_config: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,9 +2,10 @@
 
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
-use statsman_core::config::{Database, Web};
+use statsman_core::config::{Config, Database, Web};
 use statsman_core::crypto::Vault;
 use statsman_core::db;
+use statsman_core::publish::{self, NewUpload, Publisher};
 use statsman_web::{App, auth, serve};
 use std::time::Duration;
 
@@ -29,8 +30,15 @@ impl Site {
             name: format!("statsman_test_{id}"),
             ..Default::default()
         };
+        let db = db::setup(&config).await.unwrap();
         let app = App {
-            db: db::setup(&config).await.unwrap(),
+            publisher: Publisher {
+                db: db.clone(),
+                config: Config { database: config, ..Default::default() },
+                data_dir: dir.clone(),
+                updates: Default::default(),
+            },
+            db,
             vault: Vault::open(&dir.join("k.key")).unwrap(),
             updates: Default::default(),
             logins: Default::default(),
@@ -116,6 +124,9 @@ async fn nothing_works_without_login() {
             (Method::GET, "/mounts/1/songs"),
             (Method::GET, "/listeners"),
             (Method::GET, "/events"),
+            (Method::GET, "/uploads"),
+            (Method::PATCH, "/uploads/1"),
+            (Method::GET, "/uploads/1/preview"),
             (Method::GET, "/live"),
             (Method::GET, "/no-such-thing"),
             (Method::POST, "/collector"),
@@ -253,6 +264,37 @@ async fn logged_in_api() {
     assert_eq!(found("ip=2001:db8::/32").await, ["2001:db8::1"]);
     let bad = site.call(&cookie, Method::GET, "/listeners?ip=1%27%20OR%201=1", None).await;
     assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+
+    // Uploads can be seen, previewed and triggered, but not created.
+    let new = NewUpload {
+        name: "site",
+        template: Some("page.html"),
+        server_id: None,
+        method: "sftp",
+        target: "web1:/x/index.html",
+        interval_s: 300,
+    };
+    publish::add(&site.app.db, &site.app.publisher.templates(), new).await.unwrap();
+    assert_eq!(site.get(&cookie, "/uploads").await[0]["target"], json!("web1:/x/index.html"));
+    let refused = post("/uploads", json!({ "name": "x", "target": "h:/x" })).await.0;
+    assert_eq!(refused, StatusCode::METHOD_NOT_ALLOWED);
+    sqlx::query("UPDATE uploads SET last_run_at = UTC_TIMESTAMP()")
+        .execute(&site.app.db)
+        .await
+        .unwrap();
+    let now = Some(json!({ "run_now": true }));
+    assert_eq!(site.call(&cookie, Method::PATCH, "/uploads/1", now).await.0, StatusCode::OK);
+    assert_eq!(site.get(&cookie, "/uploads").await[0]["waiting"], json!(true));
+    let preview = site
+        .http
+        .get(format!("{}/api/uploads/1/preview", site.url))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    let policy = &preview.headers()["content-security-policy"];
+    assert!(policy.to_str().unwrap().starts_with("sandbox;"));
+    assert!(preview.text().await.unwrap().contains("Station stats"));
 
     // Live updates: one event at once, another after a change.
     let mut live = site

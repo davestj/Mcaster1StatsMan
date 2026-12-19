@@ -40,6 +40,47 @@ listen = "0.0.0.0:8943"
 names = ["stats.example.com"]   # or set cert and key to use a real certificate
 ```
 
+## Web pages
+
+StatsMan can fill in a template and send it to your website on a schedule. It uses the
+system's `sftp` or `scp`, so host aliases and keys from `~/.ssh/config` work. Connect to a
+new host once with `ssh` first: unknown hosts are refused.
+
+```bash
+statsmand template list
+statsmand template preview page.html > test.html
+statsmand upload add-page "My site" myhost:/var/www/example.com/html/stats.html
+statsmand upload run "My site"       # send now and see the result
+statsmand upload list
+```
+
+To change a page, run `statsmand template customize page.html` and edit the copy. Templates
+use Jinja syntax:
+
+| Tag | Meaning |
+|---|---|
+| `{{ totals.listeners }}`, `totals.mounts`, `totals.servers_up`, `totals.servers` | totals |
+| `{{ updated\|date("%H:%M") }}` | when the page was made |
+| `{% for m in mounts %} ... {% endfor %}` | every live public mount |
+| `m.name`, `m.mount`, `m.server`, `m.description`, `m.genre` | about the mount |
+| `m.title`, `m.started`, `m.songs` (each has `title`, `started`) | now playing and the last 10 songs |
+| `m.listeners`, `m.peak`, `m.max_listeners`, `m.bitrate`, `m.codec`, `m.listen_url` | numbers and link |
+| `servers` (`name`, `up`, `listeners`, `mounts`, `uptime`) | per server |
+| `hours` (`start`, `listeners`, `percent`) | the last 24 hours |
+| `{{ m.listeners\|number }}` | 12345 as 12,345 |
+
+Templates never receive listener IPs, logins or private mounts.
+
+## Backups
+
+```bash
+statsmand upload add-backup nightly myhost:/home/me/backups   # or a folder on this computer
+gunzip -c mcaster1_statsman-fri.sql.gz | mariadb mcaster1_statsman   # restore, replaces data
+```
+
+One file per weekday is kept. Backups contain listener IPs, so web folders are refused. Copy
+`statsman.key` somewhere safe separately: backups do not include it.
+
 ## History
 
 Individual samples are kept 14 days and 5-minute summaries 90 days (`raw_days` and

@@ -23,6 +23,7 @@
     <nav>
       <button data-view="overview" aria-current="page">Overview</button>
       <button data-view="listeners">Listeners</button>
+      <button data-view="uploads">Uploads</button>
       <button data-view="log">Log</button>
     </nav>
     <span class="grow"></span>
@@ -78,6 +79,14 @@
       </form>
       <p id="listener-note" class="muted"></p>
       <div class="scroll"><table id="sessions"></table></div>
+    </section>
+  </main>
+
+  <main id="uploads" hidden>
+    <section>
+      <h2>Uploads</h2>
+      <p class="muted">For safety, uploads can only be added on the command line: statsmand upload --help</p>
+      <div class="scroll"><table id="upload-list"></table></div>
     </section>
   </main>
 

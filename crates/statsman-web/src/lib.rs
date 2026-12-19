@@ -14,6 +14,7 @@ use axum_server::Handle;
 use sqlx::MySqlPool;
 use statsman_core::config::Web;
 use statsman_core::crypto::Vault;
+use statsman_core::publish::Publisher;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,6 +26,7 @@ use tracing::{info, warn};
 pub struct App {
     pub db: MySqlPool,
     pub vault: Vault,
+    pub publisher: Publisher,
     pub updates: watch::Sender<u64>,
     pub logins: Arc<auth::LoginGuard>,
 }
@@ -86,7 +88,8 @@ async fn secure_headers(mut response: Response) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::CACHE_CONTROL, "no-store"),
     ] {
-        headers.insert(name, HeaderValue::from_static(value));
+        // Previews bring their own, stricter policy.
+        headers.entry(name).or_insert(HeaderValue::from_static(value));
     }
     response
 }

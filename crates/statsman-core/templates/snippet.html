@@ -1,0 +1,15 @@
+{#- A bare table for your own page, for example: <?php readfile('stats.inc.html'); ?> -#}
+<table class="statsman">
+  <thead><tr><th>Station</th><th>Now playing</th><th>Listeners</th></tr></thead>
+  <tbody>
+  {%- for m in mounts %}
+    <tr>
+      <td>{% if m.listen_url %}<a href="{{ m.listen_url }}">{{ m.name }}</a>{% else %}{{ m.name }}{% endif %}</td>
+      <td>{{ m.title or "–" }}</td>
+      <td>{{ m.listeners|number }}</td>
+    </tr>
+  {%- else %}
+    <tr><td colspan="3">No stations are live right now.</td></tr>
+  {%- endfor %}
+  </tbody>
+</table>

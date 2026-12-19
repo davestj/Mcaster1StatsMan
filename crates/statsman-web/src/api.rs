@@ -14,7 +14,7 @@ use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
-use statsman_core::{db, dnas};
+use statsman_core::{db, dnas, publish};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -77,6 +77,9 @@ pub fn router(app: App) -> Router {
         .route("/mounts/{id}/history", get(mount_history))
         .route("/mounts/{id}/songs", get(songs))
         .route("/listeners", get(listeners))
+        .route("/uploads", get(uploads))
+        .route("/uploads/{id}", patch(change_upload))
+        .route("/uploads/{id}/preview", get(preview))
         .route("/events", get(events))
         .route("/live", get(live))
         .fallback(|| async { ApiError::NotFound })
@@ -426,6 +429,66 @@ fn ip_range(text: &str) -> Option<(Ipv6Addr, Ipv6Addr)> {
     let host = u128::MAX.checked_shr(bits).unwrap_or(0);
     let n = u128::from(address);
     Some(((n & !host).into(), (n | host).into()))
+}
+
+/// New uploads can only be added on the command line: they write files with
+/// your ssh keys, which a stolen web login must not be able to do.
+async fn uploads(State(app): State<App>) -> ApiResult {
+    let rows: Vec<Value> = publish::list(&app.db)
+        .await?
+        .into_iter()
+        .map(|u| {
+            json!({
+                "id": u.id, "name": u.name, "kind": u.kind, "template": u.template,
+                "method": if u.host.is_some() { &u.method } else { "local" },
+                "target": u.target(), "interval_s": u.interval_s, "enabled": u.enabled,
+                "last_ok": u.last_ok_at.map(|t| t.timestamp()), "error": u.last_error,
+                "waiting": u.enabled && u.last_run_at.is_none(),
+            })
+        })
+        .collect();
+    Ok(Json(json!(rows)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadChange {
+    enabled: Option<bool>,
+    #[serde(default)]
+    run_now: bool,
+}
+
+async fn change_upload(
+    State(app): State<App>,
+    Path(id): Path<u32>,
+    Json(c): Json<UploadChange>,
+) -> ApiResult {
+    if let Some(enabled) = c.enabled {
+        publish::set_enabled(&app.db, id, enabled).await?;
+    }
+    if c.run_now {
+        publish::run_soon(&app.db, id).await?;
+    }
+    app.updates.send_modify(|n| *n += 1);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn preview(State(app): State<App>, Path(id): Path<u32>) -> Result<Response, ApiError> {
+    let upload =
+        publish::list(&app.db).await?.into_iter().find(|u| u.id == id).ok_or(ApiError::NotFound)?;
+    let template = upload.template.ok_or(ApiError::NotFound)?;
+    let text = app.publisher.render(&template, upload.server_id).await.map_err(bad)?;
+    let kind = if template.ends_with(".html") { "text/html" } else { "text/plain" };
+    // "sandbox" keeps the page away from this site's login and API.
+    let policy = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src https: data:";
+    Ok((
+        [
+            (header::CONTENT_TYPE, format!("{kind}; charset=utf-8")),
+            (header::CONTENT_SECURITY_POLICY, policy.to_string()),
+        ],
+        text,
+    )
+        .into_response())
 }
 
 #[derive(FromRow, Serialize)]

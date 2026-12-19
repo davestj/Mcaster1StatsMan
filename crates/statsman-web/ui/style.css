@@ -15,6 +15,7 @@ body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.45 s
 h1 { font-size: 20px; margin: 0 0 8px; }
 h2 { font-size: 16px; margin: 0; }
 p { margin: 4px 0; }
+a { color: inherit; text-underline-offset: 3px; }
 header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--line); }
 nav { display: flex; gap: 4px; margin-left: 12px; }
 nav button { border-color: transparent; }

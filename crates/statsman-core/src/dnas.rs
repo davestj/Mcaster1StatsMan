@@ -47,6 +47,7 @@ pub struct Mount {
 pub struct MountInfo {
     pub mount: String,
     pub mount_type: String,
+    pub public: bool,
     pub stream_name: String,
     pub description: String,
     pub genre: String,
@@ -216,6 +217,8 @@ fn parse_mount(m: &Value) -> Option<Mount> {
         info: MountInfo {
             mount,
             mount_type: text(m, "mount_type"),
+            // Not said means private: only publish what is meant to be public.
+            public: m.get("public").and_then(Value::as_bool).unwrap_or(false),
             stream_name: text(m, "server_name"),
             description: text(m, "server_description"),
             genre: text(m, "genre"),

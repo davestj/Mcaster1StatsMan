@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>Now playing</title>
+<style>
+  :root { color-scheme: light dark; --text: #191919; --muted: #666; --line: #e4e4e2; }
+  @media (prefers-color-scheme: dark) { :root { --text: #efefef; --muted: #9c9c9c; --line: #333; } }
+  body { margin: 0; padding: 10px; font: 14px/1.4 system-ui, sans-serif; color: var(--text); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  li:last-child { border: 0; }
+  div { flex: 1; min-width: 0; overflow-wrap: break-word; }
+  a { color: inherit; }
+  small { display: block; color: var(--muted); }
+</style>
+</head>
+<body>
+<ul>
+{%- for m in mounts[:8] %}
+  <li>
+    <div>{{ m.title or m.name }}<small>{% if m.listen_url %}<a href="{{ m.listen_url }}" target="_blank" rel="noopener">{{ m.name }}</a>{% else %}{{ m.name }}{% endif %}</small></div>
+    <span title="Listeners">{{ m.listeners|number }}</span>
+  </li>
+{%- else %}
+  <li>No stations are live right now.</li>
+{%- endfor %}
+</ul>
+</body>
+</html>

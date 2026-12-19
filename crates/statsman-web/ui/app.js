@@ -264,6 +264,34 @@ async function searchListeners() {
   ], rows, 'No listeners found.');
 }
 
+async function loadUploads() {
+  const update = (u, body) => async () => {
+    try {
+      await api(`/uploads/${u.id}`, { method: 'PATCH', body });
+      await loadUploads();
+    } catch (problem) {
+      alert(problem.message);
+    }
+  };
+  table($('#upload-list'), [
+    ['Name', u => u.name],
+    ['What', u => u.kind === 'backup' ? 'Database backup'
+      : el('a', { href: `/api/uploads/${u.id}/preview`, target: '_blank', rel: 'noopener', textContent: u.template, title: 'Preview' })],
+    ['To', u => u.target],
+    ['By', u => u.method],
+    ['Every', u => duration(u.interval_s), 'nowrap'],
+    ['Status', u => {
+      const [cls, text] = !u.enabled ? ['', 'Disabled'] : u.waiting ? ['', 'Waiting']
+        : u.error ? ['bad', 'Failed'] : ['good', 'OK'];
+      return el('div', {}, el('span', { className: `status ${cls}`, textContent: text }),
+        u.enabled && u.error ? el('div', { className: 'muted', textContent: u.error }) : null);
+    }],
+    ['Last sent', u => when(u.last_ok), 'nowrap'],
+    ['', u => u.enabled ? el('button', { textContent: 'Send now', onclick: update(u, { run_now: true }) }) : '', 'nowrap'],
+    ['', u => el('button', { textContent: u.enabled ? 'Disable' : 'Enable', onclick: update(u, { enabled: !u.enabled }) }), 'nowrap'],
+  ], await api('/uploads'), 'No uploads yet.');
+}
+
 async function loadEvents() {
   table($('#events'), [
     ['Time', e => when(e.ts), 'nowrap'],
@@ -279,6 +307,7 @@ $('nav').addEventListener('click', e => {
   for (const b of $('nav').children) b === e.target ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   for (const m of document.querySelectorAll('main')) m.hidden = m.id !== view;
   if (view === 'listeners') searchListeners();
+  if (view === 'uploads') loadUploads();
   if (view === 'log') loadEvents();
 });
 
@@ -288,6 +317,7 @@ async function refresh() {
   state = await api('/overview');
   if (!selected && state.servers.length) selected = { kind: 'servers', id: state.servers[0].id };
   render();
+  if (!$('#uploads').hidden) loadUploads().catch(() => {});
   // Redrawing under the pointer is annoying, and long ranges barely change.
   const every = hours <= 6 ? 25 : 300;
   if (Date.now() / 1000 - historyLoaded > every && !$('#charts').matches(':hover')) await loadHistory();

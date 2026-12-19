@@ -1,6 +1,7 @@
 //! statsmand: the StatsMan collector, web server and command line.
 
 mod service;
+mod upload;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -9,6 +10,7 @@ use statsman_core::config::{Config, Web};
 use statsman_core::crypto::Vault;
 use statsman_core::db;
 use statsman_core::dnas::{Client, normalize_url};
+use statsman_core::publish::Publisher;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -34,6 +36,12 @@ enum Command {
     /// Manage who can log in to the web page
     #[command(subcommand)]
     User(UserCommand),
+    /// Send pages and database backups on a schedule
+    #[command(subcommand)]
+    Upload(upload::UploadCommand),
+    /// Work with page templates
+    #[command(subcommand)]
+    Template(upload::TemplateCommand),
     /// Run in the background and start at login
     #[command(subcommand)]
     Service(service::Command),
@@ -154,18 +162,32 @@ async fn run_command() -> Result<()> {
         return Ok(());
     }
     let pool = db::connect(&config.database).await?;
+    let updates = tokio::sync::watch::Sender::default();
+    let publisher = Publisher {
+        db: pool.clone(),
+        config: config.clone(),
+        data_dir: std::path::absolute(path.parent().context("config file has no folder")?)?,
+        updates: updates.clone(),
+    };
 
     match cli.command {
         Command::Init | Command::Test { .. } | Command::Service(_) => unreachable!("handled above"),
         Command::Server(command) => server(&pool, &vault, command).await?,
         Command::Run => {
-            let data_dir = path.parent().context("config file has no folder")?;
-            run(pool, vault, &config.web, data_dir).await?;
+            let app = statsman_web::App {
+                db: pool,
+                vault,
+                publisher,
+                updates,
+                logins: Default::default(),
+            };
+            run(app, &config.web).await?;
         }
         Command::Once => {
-            let updates = Default::default();
             once(Collector { db: pool, vault, client: Client::new()?, updates }).await?;
         }
+        Command::Upload(command) => upload::upload(&publisher, command).await?,
+        Command::Template(command) => upload::template(&publisher, command).await?,
         Command::User(UserCommand::Set { name }) => {
             let password = read_password("New password")?;
             if std::io::stdin().is_terminal() {
@@ -191,13 +213,8 @@ async fn run_command() -> Result<()> {
     Ok(())
 }
 
-/// Collector and web server together; if either fails, both end.
-async fn run(
-    pool: sqlx::MySqlPool,
-    vault: Vault,
-    web: &Web,
-    data_dir: &std::path::Path,
-) -> Result<()> {
+/// Collector, uploads and web server together; if one fails, all end.
+async fn run(app: statsman_web::App, web: &Web) -> Result<()> {
     let signal = shutdown_signal()?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
@@ -210,18 +227,22 @@ async fn run(
             let _ = stopped.wait_for(|stop| *stop).await;
         }
     };
-    let updates = tokio::sync::watch::Sender::default();
-    let app = statsman_web::App {
-        db: pool.clone(),
-        vault: vault.clone(),
-        updates: updates.clone(),
-        logins: Default::default(),
+    let collector = Collector {
+        db: app.db.clone(),
+        vault: app.vault.clone(),
+        client: Client::new()?,
+        updates: app.updates.clone(),
     };
-    let collector = Collector { db: pool, vault, client: Client::new()?, updates };
+    let publisher = app.publisher.clone();
+    let data_dir = publisher.data_dir.clone();
     if web.enabled {
-        tokio::try_join!(collector.run(wait()), statsman_web::serve(web, data_dir, app, wait()),)?;
+        tokio::try_join!(
+            collector.run(wait()),
+            publisher.run(wait()),
+            statsman_web::serve(web, &data_dir, app, wait()),
+        )?;
     } else {
-        collector.run(wait()).await?;
+        tokio::try_join!(collector.run(wait()), publisher.run(wait()))?;
     }
     Ok(())
 }
