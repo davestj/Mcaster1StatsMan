@@ -21,6 +21,21 @@ Then open <https://localhost:8943>. The browser warns about the self-signed cert
 `~/Library/Application Support/com.Mcaster1.StatsMan/`. Back up `statsman.key` from
 that folder: without it, saved admin passwords must be entered again.
 
+## Desktop app
+
+```bash
+cargo install tauri-cli --locked          # once
+cd crates/statsman-app && cargo tauri build --bundles app
+open ../../target/release/bundle/macos/   # drag Mcaster1StatsMan to Applications
+```
+
+It shows the same screens without a login, the listener count in the menu bar, and alerts when
+a server or upload fails. Closing the window keeps it running; quit from the menu bar icon.
+
+If the background service is running, the app only displays what it collects. Otherwise the app
+collects, sends uploads and serves the web page itself. They share one config file, and only
+one of them collects at a time. The app logs to `app.log` next to the config file.
+
 ## Run in the background
 
 ```bash
@@ -61,15 +76,20 @@ use Jinja syntax:
 |---|---|
 | `{{ totals.listeners }}`, `totals.mounts`, `totals.servers_up`, `totals.servers` | totals |
 | `{{ updated\|date("%H:%M") }}` | when the page was made |
-| `{% for m in mounts %} ... {% endfor %}` | every live public mount |
+| `{% for m in mounts %} ... {% endfor %}` | every live mount |
 | `m.name`, `m.mount`, `m.server`, `m.description`, `m.genre` | about the mount |
 | `m.title`, `m.started`, `m.songs` (each has `title`, `started`) | now playing and the last 10 songs |
 | `m.listeners`, `m.peak`, `m.max_listeners`, `m.bitrate`, `m.codec`, `m.listen_url` | numbers and link |
 | `servers` (`name`, `up`, `listeners`, `mounts`, `uptime`) | per server |
 | `hours` (`start`, `listeners`, `percent`) | the last 24 hours |
 | `{{ m.listeners\|number }}` | 12345 as 12,345 |
+| `listeners`, `sessions` (`ip`, `user_agent`, `referer`, `username`, `mount`, `server`, `client_id`, `lag`, `connected`, `last_seen`, `disconnected`, `duration`) | connected now, and the newest 500 sessions |
+| `idle_mounts`, `events` (`time`, `server`, `kind`, `message`) | mounts not streaming, and the log |
+| `m.raw.source_ip`, `m.raw["icy2-version"]`, `s.raw.location` | every original DNAS field |
+| `{{ l.duration\|duration }}` | 7500 as 2h 5m |
 
-Templates never receive listener IPs, logins or private mounts.
+Templates get everything except passwords. `statsmand template preview stats.json` prints all of
+it, which is the quickest way to see what is there. Security notes for later are in `SPOI.md`.
 
 ## Backups
 
@@ -99,8 +119,9 @@ sessions and events are never deleted. Days are UTC.
 
 ## Layout
 
-- `crates/statsman-core`: polling, parsing, storage; shared with the future desktop app
+- `crates/statsman-core`: polling, parsing, storage; shared by everything below
 - `crates/statsman-web`: HTTPS API, login and web page (`ui/`)
+- `crates/statsman-app`: desktop app (Tauri)
 - `crates/statsmand`: command line, collector process and service setup
 - `migrations`: database schema. Never edit an applied file; add a new one.
 

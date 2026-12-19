@@ -178,7 +178,11 @@ fn token_hash(token: &str) -> Vec<u8> {
 }
 
 #[derive(Clone)]
-pub struct User(pub String);
+pub struct User {
+    pub name: String,
+    /// The desktop app's own window.
+    pub local: bool,
+}
 
 /// Middleware in front of every API route except login.
 pub async fn require_login(
@@ -195,7 +199,7 @@ pub async fn require_login(
     .fetch_optional(&app.db)
     .await?;
     let user = user.ok_or(ApiError::Denied("please log in"))?;
-    request.extensions_mut().insert(User(user));
+    request.extensions_mut().insert(User { name: user, local: false });
     Ok(next.run(request).await)
 }
 

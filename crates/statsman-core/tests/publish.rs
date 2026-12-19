@@ -90,8 +90,8 @@ async fn seed(pool: &MySqlPool) {
            (1, UTC_TIMESTAMP(3), 5), (2, UTC_TIMESTAMP(3), 100);
          INSERT INTO song_history (mount_id, title, started_at)
            VALUES (1, 'Mötley <Crüe> 🍭', UTC_TIMESTAMP());
-         INSERT INTO listener_sessions (mount_id, client_id, ip, connected_at, last_seen)
-           VALUES (1, 1, '::ffff:192.0.2.77', UTC_TIMESTAMP(), UTC_TIMESTAMP());",
+         INSERT INTO listener_sessions (mount_id, client_id, ip, user_agent, connected_at, last_seen)
+           VALUES (1, 1, '::ffff:192.0.2.77', 'VLC 3', UTC_TIMESTAMP(), UTC_TIMESTAMP());",
     )
     .execute(pool)
     .await
@@ -138,10 +138,14 @@ async fn pages_and_backups_arrive() {
         }
         let page = std::fs::read_to_string(site.join(&file)).unwrap();
         assert!(page.contains("Public Station") && page.contains("Mötley &lt;Crüe&gt; 🍭"));
-        assert!(!page.contains("Secret") && !page.contains("105") && !page.contains("192.0.2"));
+        assert!(
+            page.contains("Secret Station") && page.contains("105") && page.contains("192.0.2.77")
+        );
         let mode = std::fs::metadata(site.join(&file)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o664, "{method}");
     }
+    let full = p.render("full.html", None).await.unwrap();
+    assert!(full.contains("192.0.2.77") && full.contains("VLC 3"));
     assert!(add(&p, "sftp", Some("page.html"), "sftp", "web1:/x").await.is_err(), "same name");
     assert!(add(&p, "x", Some("nope.html"), "sftp", "web1:/x").await.is_err(), "no template");
 

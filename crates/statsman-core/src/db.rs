@@ -57,6 +57,13 @@ pub async fn connect(config: &Database) -> Result<MySqlPool> {
         .with_context(|| format!("cannot open database {config:?}"))
 }
 
+/// Opens the database and brings its tables up to date.
+pub async fn open(config: &Database) -> Result<MySqlPool> {
+    let pool = connect(config).await?;
+    sqlx::migrate!("../../migrations").run(&pool).await.context("cannot update the tables")?;
+    Ok(pool)
+}
+
 /// Creates the database if needed and brings its tables up to date.
 pub async fn setup(config: &Database) -> Result<MySqlPool> {
     let mut conn = options(config)
@@ -68,9 +75,7 @@ pub async fn setup(config: &Database) -> Result<MySqlPool> {
     sqlx::query(AssertSqlSafe(sql)).execute(&mut conn).await?;
     // The server may hang up first, which close() reports as an error.
     let _ = conn.close().await;
-    let pool = connect(config).await?;
-    sqlx::migrate!("../../migrations").run(&pool).await.context("cannot update the tables")?;
-    Ok(pool)
+    open(config).await
 }
 
 pub async fn enabled_servers(db: &MySqlPool) -> sqlx::Result<Vec<Server>> {

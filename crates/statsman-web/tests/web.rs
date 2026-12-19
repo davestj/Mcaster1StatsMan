@@ -123,11 +123,12 @@ async fn nothing_works_without_login() {
             (Method::GET, "/mounts/1/history?hours=6"),
             (Method::GET, "/mounts/1/songs"),
             (Method::GET, "/listeners"),
+            (Method::GET, "/report"),
             (Method::GET, "/events"),
             (Method::GET, "/uploads"),
             (Method::PATCH, "/uploads/1"),
             (Method::GET, "/uploads/1/preview"),
-            (Method::GET, "/live"),
+            (Method::GET, "/wait"),
             (Method::GET, "/no-such-thing"),
             (Method::POST, "/collector"),
             (Method::POST, "/servers"),
@@ -246,6 +247,9 @@ async fn logged_in_api() {
     }
     assert_eq!(site.get(&cookie, "/mounts/1/songs").await[0]["title"], json!("Song"));
     assert_eq!(site.get(&cookie, "/events").await[0]["kind"], json!("down"));
+    let report = site.get(&cookie, "/report").await;
+    assert_eq!(report["listeners"].as_array().unwrap().len(), 2);
+    assert!(!report.to_string().contains("topsecret"));
 
     let found = |query: &'static str| {
         let (site, cookie) = (&site, &cookie);
@@ -296,18 +300,17 @@ async fn logged_in_api() {
     assert!(policy.to_str().unwrap().starts_with("sandbox;"));
     assert!(preview.text().await.unwrap().contains("Station stats"));
 
-    // Live updates: one event at once, another after a change.
-    let mut live = site
-        .http
-        .get(format!("{}/api/live", site.url))
-        .header(header::COOKIE, &cookie)
-        .send()
-        .await
-        .unwrap();
-    let wait = Duration::from_secs(3);
-    let first = tokio::time::timeout(wait, live.chunk()).await.unwrap().unwrap().unwrap();
-    assert!(String::from_utf8_lossy(&first).contains("event: update"));
-    assert_eq!(post("/collector", json!({ "running": false })).await.0, StatusCode::OK);
-    tokio::time::timeout(wait, live.chunk()).await.expect("event after change").unwrap().unwrap();
+    // Live updates: waits while nothing changes, answers once something does.
+    let now = site.get(&cookie, "/wait").await["now"].as_u64().unwrap();
+    let path = format!("/wait?since={now}");
+    let waiting = site.get(&cookie, &path);
+    let change = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(post("/collector", json!({ "running": false })).await.0, StatusCode::OK);
+    };
+    let started = std::time::Instant::now();
+    let (after, ()) = tokio::join!(waiting, change);
+    assert!(after["now"].as_u64().unwrap() > now);
+    assert!((600..3000).contains(&started.elapsed().as_millis()), "{:?}", started.elapsed());
     assert!(!db::collector_running(&site.app.db).await.unwrap());
 }

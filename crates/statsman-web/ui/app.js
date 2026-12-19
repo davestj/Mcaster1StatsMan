@@ -43,11 +43,8 @@ function table(target, columns, rows, empty, rowClass = () => '') {
 
 // ---- login ----
 
-let events = null;
-
 function showLogin() {
-  events?.close();
-  events = null;
+  watching++;
   $('#app').hidden = true;
   $('#login').hidden = false;
   $('#login [name=username]').focus();
@@ -167,9 +164,10 @@ async function loadHistory() {
   const target = selected, request = ++historyRequest, now = Date.now() / 1000;
   $('#charts').classList.add('loading');
   try {
-    const [history, songs] = await Promise.all([
+    const [history, songs, report] = await Promise.all([
       api(`/${target.kind}/${target.id}/history?hours=${hours}`),
       target.kind === 'mounts' ? api(`/mounts/${target.id}/songs`) : null,
+      api('/report'),
     ]);
     if (request !== historyRequest) return; // something else was picked meanwhile
     historyLoaded = now;
@@ -177,6 +175,7 @@ async function loadHistory() {
     const mount = server?.mounts.find(m => target.kind === 'mounts' && m.id === target.id);
     $('#history-title').textContent = `History: ${mount?.mount ?? server?.name ?? ''}`;
     drawHistory(history, now, server?.interval_s ?? 30);
+    drawDetails(report, target);
     drawSongs(songs);
   } finally {
     if (request === historyRequest) $('#charts').classList.remove('loading');
@@ -213,6 +212,26 @@ function drawHistory({ bucket_s, points }, now, interval) {
     }),
   ];
   $('#charts').replaceChildren(...charts);
+}
+
+const label = key => key.replace(/[_-]/g, ' ');
+
+// Everything the server reported about the selected server or mount.
+function drawDetails(report, target) {
+  const all = target.kind === 'servers' ? report.servers : [...report.mounts, ...report.idle_mounts];
+  const item = all.find(i => i.id === target.id);
+  const open = $('#details details')?.open ?? false;
+  $('#details').replaceChildren();
+  if (!item) return;
+  const { raw, songs, ...known } = item;
+  const times = ['started', 'last_ok', 'first_seen'];
+  const rows = Object.entries({ ...raw, ...known }).filter(([, v]) => v !== null && v !== '');
+  const list = el('table');
+  table(list, [
+    ['Field', ([key]) => label(key), 'nowrap'],
+    ['Value', ([key, v]) => times.includes(key) ? when(v) : typeof v === 'object' ? JSON.stringify(v) : String(v)],
+  ], rows, 'Nothing reported yet.');
+  $('#details').append(el('details', { open }, el('summary', { textContent: `All details (${rows.length})` }), el('div', { className: 'scroll' }, list)));
 }
 
 function drawSongs(songs) {
@@ -261,6 +280,9 @@ async function searchListeners() {
     ['Player', r => r.user_agent],
     ['Referer', r => r.referer],
     ['User', r => r.username],
+    ['Client ID', r => String(r.client_id), 'num'],
+    ['Last seen', r => when(r.last_seen), 'nowrap'],
+    ['Lag (bytes)', r => count(r.lag), 'num'],
   ], rows, 'No listeners found.');
 }
 
@@ -323,23 +345,36 @@ async function refresh() {
   if (Date.now() / 1000 - historyLoaded > every && !$('#charts').matches(':hover')) await loadHistory();
 }
 
-let queued = null;
+let watching = 0;
+
+// Asks the server to answer when something changes, over and over.
+async function watch() {
+  const mine = ++watching;
+  let since = 0, delay = 0;
+  while (mine === watching) {
+    try {
+      const { now } = await api(`/wait?since=${since}`);
+      if (mine !== watching) return;
+      if (now !== since) await refresh();
+      since = now;
+      $('#live').textContent = 'Live';
+      delay = 300; // several servers often finish together
+    } catch {
+      if (mine !== watching) return;
+      $('#live').textContent = 'Reconnecting…';
+      delay = 5000;
+    }
+    await new Promise(done => setTimeout(done, delay));
+  }
+}
 
 async function start() {
+  const me = await api('/me');
+  $('#logout').hidden = me.local;
   await refresh();
   $('#login').hidden = true;
   $('#app').hidden = false;
-  events?.close();
-  events = new EventSource('/api/live');
-  events.onopen = () => { $('#live').textContent = 'Live'; };
-  events.onerror = () => {
-    $('#live').textContent = 'Reconnecting…';
-    // The browser gives up for good after an HTTP error, so find out why.
-    if (events?.readyState === EventSource.CLOSED) setTimeout(() => start().catch(() => {}), 5000);
-  };
-  events.addEventListener('update', () => {
-    queued ??= setTimeout(() => { queued = null; refresh().catch(() => {}); }, 300);
-  });
+  watch();
 }
 
 start().catch(problem => { if ($('#login').hidden) { showLogin(); $('#login .error').textContent = problem.message; } });

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Full stats report</title>
+<style>
+  :root { color-scheme: light dark; --page: #f5f5f4; --card: #fff; --line: #e4e4e2; --text: #191919; --muted: #666; }
+  @media (prefers-color-scheme: dark) { :root { --page: #101010; --card: #191919; --line: #333; --text: #efefef; --muted: #9c9c9c; } }
+  body { margin: 0; padding: 24px 20px; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+  h1 { font-size: 24px; margin: 0; }
+  h2 { font-size: 18px; margin: 28px 0 8px; }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 4px 14px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--line); max-width: 420px; overflow-wrap: break-word; }
+  th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  tr:last-child td { border: 0; }
+  summary { cursor: pointer; padding: 8px 0; }
+</style>
+</head>
+<body>
+{%- macro people(list) %}
+<div class="card"><table>
+  <tr><th>IP</th><th>Mount</th><th>Server</th><th>Connected</th><th>Last seen</th><th>Stayed</th><th>Player</th><th>Referer</th><th>User</th><th>Client ID</th><th>Lag</th></tr>
+  {%- for l in list %}
+  <tr><td>{{ l.ip }}</td><td>{{ l.mount }}</td><td>{{ l.server }}</td><td>{{ l.connected|date }}</td><td>{{ l.last_seen|date }}</td><td>{{ l.duration|duration }}{{ "" if l.disconnected else " (online)" }}</td><td>{{ l.user_agent }}</td><td>{{ l.referer }}</td><td>{{ l.username }}</td><td>{{ l.client_id }}</td><td>{{ l.lag if l.lag is not none else "" }}</td></tr>
+  {%- else %}
+  <tr><td colspan="11">None.</td></tr>
+  {%- endfor %}
+</table></div>
+{%- endmacro %}
+{%- macro fields(raw) %}
+<table>
+  {%- for key, value in raw|items %}
+  <tr><th>{{ key }}</th><td>{{ value }}</td></tr>
+  {%- endfor %}
+</table>
+{%- endmacro %}
+<h1>Full stats report</h1>
+<p class="muted">Updated {{ updated|date }}. {{ totals.listeners|number }} listeners, {{ totals.mounts }} live mounts, {{ totals.servers_up }} of {{ totals.servers }} servers up. Contains listener IP addresses.</p>
+
+<h2>Connected now</h2>
+{{ people(listeners) }}
+
+<h2>Servers</h2>
+{%- for s in servers %}
+<div class="card"><details><summary><b>{{ s.name }}</b>: {{ "up" if s.up else "down" }}, {{ s.listeners|number }} listeners, {{ s.mounts }} live mounts{% if s.error %}, {{ s.error }}{% endif %} <span class="muted">{{ s.url }}</span></summary>{{ fields(s.raw or {}) }}</details></div>
+{%- endfor %}
+
+<h2>Mounts</h2>
+{%- for m in mounts + idle_mounts %}
+<div class="card"><details><summary><b>{{ m.mount }}</b>: {{ "live" if m.live else "idle" }}{{ "" if m.public else ", private" }}, {{ m.listeners|number }} listeners, peak {{ m.peak|number }}. {{ m.title }} <span class="muted">{{ m.server }}</span></summary>{{ fields(m.raw or {}) }}</details></div>
+{%- endfor %}
+
+<h2>Newest sessions</h2>
+{{ people(sessions) }}
+
+<h2>Events</h2>
+<div class="card"><table>
+  {%- for e in events %}
+  <tr><td>{{ e.time|date }}</td><td>{{ e.server or "" }}</td><td>{{ e.kind }}</td><td>{{ e.message }}</td></tr>
+  {%- else %}
+  <tr><td>None.</td></tr>
+  {%- endfor %}
+</table></div>
+</body>
+</html>

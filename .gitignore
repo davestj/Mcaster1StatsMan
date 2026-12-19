@@ -3,3 +3,4 @@
 *.log
 *.key
 /config/statsman.toml
+/crates/statsman-app/gen/

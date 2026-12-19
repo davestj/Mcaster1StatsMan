@@ -6,11 +6,12 @@ mod upload;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use statsman_core::collector::{Collector, Lock, Outcome, State};
-use statsman_core::config::{Config, Web};
+use statsman_core::config::Config;
 use statsman_core::crypto::Vault;
 use statsman_core::db;
 use statsman_core::dnas::{Client, normalize_url};
 use statsman_core::publish::Publisher;
+use statsman_web::engine;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
@@ -161,7 +162,7 @@ async fn run_command() -> Result<()> {
         println!("database {} is ready", config.database.name);
         return Ok(());
     }
-    let pool = db::connect(&config.database).await?;
+    let pool = db::open(&config.database).await?;
     let updates = tokio::sync::watch::Sender::default();
     let publisher = Publisher {
         db: pool.clone(),
@@ -181,7 +182,8 @@ async fn run_command() -> Result<()> {
                 updates,
                 logins: Default::default(),
             };
-            run(app, &config.web).await?;
+            let lock = Lock::acquire(&app.db).await?;
+            engine::run(app, &config.web, lock, shutdown_signal()?).await?;
         }
         Command::Once => {
             once(Collector { db: pool, vault, client: Client::new()?, updates }).await?;
@@ -209,40 +211,6 @@ async fn run_command() -> Result<()> {
             println!("collecting is off");
         }
         Command::Status => status(&pool).await?,
-    }
-    Ok(())
-}
-
-/// Collector, uploads and web server together; if one fails, all end.
-async fn run(app: statsman_web::App, web: &Web) -> Result<()> {
-    let signal = shutdown_signal()?;
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
-        signal.await;
-        stop.send_replace(true);
-    });
-    let wait = move || {
-        let mut stopped = stopped.clone();
-        async move {
-            let _ = stopped.wait_for(|stop| *stop).await;
-        }
-    };
-    let collector = Collector {
-        db: app.db.clone(),
-        vault: app.vault.clone(),
-        client: Client::new()?,
-        updates: app.updates.clone(),
-    };
-    let publisher = app.publisher.clone();
-    let data_dir = publisher.data_dir.clone();
-    if web.enabled {
-        tokio::try_join!(
-            collector.run(wait()),
-            publisher.run(wait()),
-            statsman_web::serve(web, &data_dir, app, wait()),
-        )?;
-    } else {
-        tokio::try_join!(collector.run(wait()), publisher.run(wait()))?;
     }
     Ok(())
 }

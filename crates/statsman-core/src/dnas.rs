@@ -22,6 +22,8 @@ pub struct Status {
     pub kbytes_read: Option<i64>,
     pub kbytes_sent: Option<i64>,
     pub mounts: Vec<Mount>,
+    /// Every field the server sent, apart from the mounts.
+    pub raw: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -40,6 +42,8 @@ pub struct Mount {
     pub outgoing_kbps: Option<i64>,
     pub bytes_read: Option<i64>,
     pub bytes_sent: Option<i64>,
+    /// Every field the server sent for this mount.
+    pub raw: Value,
 }
 
 /// The parts of a mount that rarely change.
@@ -67,6 +71,7 @@ pub struct Listener {
     pub user_agent: String,
     pub referer: String,
     pub username: String,
+    pub lag: Option<i64>,
     pub connected_s: i64,
 }
 
@@ -170,7 +175,12 @@ pub fn parse_status(body: &str) -> Result<Status> {
         Some(one @ Value::Object(_)) => parse_mount(one).into_iter().collect(),
         _ => Vec::new(),
     };
+    let mut raw = s.clone();
+    if let Some(fields) = raw.as_object_mut() {
+        fields.remove("source");
+    }
     Ok(Status {
+        raw,
         server_start: time(s, "server_start"),
         build: text(s, "build"),
         listeners: num(s, "listeners"),
@@ -202,6 +212,7 @@ fn parse_mount(m: &Value) -> Option<Mount> {
         (artist, title) => format!("{artist} - {title}"),
     };
     Some(Mount {
+        raw: m.clone(),
         live: stream_start.is_some() || known(m, "connected").is_some(),
         stream_start,
         metadata_updated: time(m, "metadata_updated"),
@@ -258,6 +269,7 @@ pub fn parse_listeners(body: &str) -> Result<Vec<Listener>> {
                 user_agent: field("UserAgent"),
                 referer: field("Referer"),
                 username: field("username"),
+                lag: field("lag").parse().ok(),
                 connected_s: field("Connected").parse().unwrap_or(0),
             })
         })

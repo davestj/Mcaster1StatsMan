@@ -2,6 +2,7 @@
 
 mod api;
 pub mod auth;
+pub mod engine;
 mod tls;
 
 use anyhow::{Context, Result};
@@ -62,14 +63,21 @@ pub async fn serve(
 }
 
 fn router(app: App) -> Router {
+    pages().nest("/api", api::router(app)).layer(axum::middleware::map_response(secure_headers))
+}
+
+/// The same site for the desktop app's own window, without a login.
+pub fn local_router(app: App) -> Router {
+    pages().nest("/api", api::local_router(app))
+}
+
+fn pages() -> Router {
     Router::new()
         .route("/", get(|| file("text/html", include_str!("../ui/index.html"))))
         .route("/app.js", get(|| file("text/javascript", include_str!("../ui/app.js"))))
         .route("/chart.js", get(|| file("text/javascript", include_str!("../ui/chart.js"))))
         .route("/style.css", get(|| file("text/css", include_str!("../ui/style.css"))))
-        .nest("/api", api::router(app))
         .layer(DefaultBodyLimit::max(64 * 1024))
-        .layer(axum::middleware::map_response(secure_headers))
 }
 
 async fn file(kind: &'static str, body: &'static str) -> Response {

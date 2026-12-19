@@ -1,0 +1,28 @@
+[package]
+name = "statsman-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "Mcaster1StatsMan"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+sqlx = { version = "0.9", default-features = false, features = ["mysql"] }
+statsman-core = { path = "../statsman-core" }
+statsman-web = { path = "../statsman-web" }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -4,7 +4,7 @@ use crate::crypto::Vault;
 use crate::db::{self, Server};
 use crate::dnas::{Client, Listener, Mount, MountInfo, Status};
 use crate::maintenance;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use sqlx::pool::PoolConnection;
 use sqlx::{MySql, MySqlConnection, MySqlPool, QueryBuilder};
@@ -68,15 +68,19 @@ pub struct Lock(PoolConnection<MySql>);
 
 impl Lock {
     pub async fn acquire(db: &MySqlPool) -> Result<Self> {
+        Self::try_acquire(db)
+            .await?
+            .context("another StatsMan collector is already running on this database")
+    }
+
+    /// None means another collector has it.
+    pub async fn try_acquire(db: &MySqlPool) -> Result<Option<Self>> {
         let mut conn = db.acquire().await?;
         let got: Option<i64> =
             sqlx::query_scalar("SELECT GET_LOCK(CONCAT(DATABASE(), '.collector'), 0)")
                 .fetch_one(&mut *conn)
                 .await?;
-        if got != Some(1) {
-            bail!("another StatsMan collector is already running on this database");
-        }
-        Ok(Self(conn))
+        Ok((got == Some(1)).then(|| Self(conn)))
     }
 
     async fn still_held(&mut self) -> bool {
@@ -97,7 +101,11 @@ impl Lock {
 impl Collector {
     /// Runs until `shutdown` completes.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) -> Result<()> {
-        let mut lock = Lock::acquire(&self.db).await?;
+        let lock = Lock::acquire(&self.db).await?;
+        self.run_with(lock, shutdown).await
+    }
+
+    pub async fn run_with(&self, mut lock: Lock, shutdown: impl Future<Output = ()>) -> Result<()> {
         let mut tasks: HashMap<u32, (Server, JoinHandle<()>)> = HashMap::new();
         let mut was_running = None;
         let mut trouble = false;
@@ -422,6 +430,13 @@ async fn save_server(
     .execute(&mut *tx)
     .await?;
 
+    sqlx::query("REPLACE INTO server_latest (server_id, ts, data) VALUES (?, ?, ?)")
+        .bind(id)
+        .bind(now)
+        .bind(s.raw.to_string())
+        .execute(&mut *tx)
+        .await?;
+
     let change = |field: fn(&Status) -> Option<i64>| {
         delta(field(s), state.last.as_ref().and_then(field), restarted)
     };
@@ -460,6 +475,7 @@ async fn save_mounts(
     now: DateTime<Utc>,
 ) -> sqlx::Result<()> {
     let mut rows: Vec<(u32, &Mount, Option<Mount>)> = Vec::new();
+    let mut latest: Vec<(u32, &Mount)> = Vec::new();
     for m in &status.mounts {
         let ms = state.mounts.entry(m.info.mount.clone()).or_default();
         if ms.info.as_ref() != Some(&m.info) || ms.live != m.live {
@@ -467,10 +483,19 @@ async fn save_mounts(
             ms.info = Some(m.info.clone());
             ms.live = m.live;
         }
+        latest.push((ms.id, m));
         update_song(tx, ms, m, now).await?;
         if m.live {
             rows.push((ms.id, m, ms.last.replace(m.clone())));
         }
+    }
+
+    for chunk in latest.chunks(200) {
+        let mut q = QueryBuilder::<MySql>::new("REPLACE INTO mount_latest (mount_id, ts, data) ");
+        q.push_values(chunk, |mut row, (id, m)| {
+            row.push_bind(*id).push_bind(now).push_bind(m.raw.to_string());
+        });
+        q.build().execute(&mut *tx).await?;
     }
 
     // Mounts the server no longer lists at all.
@@ -633,8 +658,9 @@ async fn save_sessions(
     for l in listeners {
         let ip = l.ip.to_string();
         if let Some(id) = open.remove(&(l.client_id, ip.clone())) {
-            sqlx::query("UPDATE listener_sessions SET last_seen = ? WHERE id = ?")
+            sqlx::query("UPDATE listener_sessions SET last_seen = ?, lag = ? WHERE id = ?")
                 .bind(now)
+                .bind(l.lag)
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
@@ -645,8 +671,9 @@ async fn save_sessions(
             .unwrap_or(now);
         sqlx::query(
             "INSERT INTO listener_sessions
-               (mount_id, client_id, ip, user_agent, referer, username, connected_at, last_seen)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+               (mount_id, client_id, ip, user_agent, referer, username, lag, connected_at,
+                last_seen)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(mount_id)
         .bind(l.client_id)
@@ -654,6 +681,7 @@ async fn save_sessions(
         .bind(clip(&l.user_agent, 500))
         .bind(clip(&l.referer, 500))
         .bind(clip(&l.username, 255))
+        .bind(l.lag)
         .bind(connected)
         .bind(now)
         .execute(&mut *tx)

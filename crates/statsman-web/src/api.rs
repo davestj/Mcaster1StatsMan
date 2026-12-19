@@ -5,21 +5,18 @@ use crate::App;
 use crate::auth::{self, User};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Extension, Json, Router, middleware};
 use chrono::{DateTime, Utc};
-use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::FromRow;
+use statsman_core::report::{Report, plain_ip};
 use statsman_core::{db, dnas, publish};
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
-use tokio_stream::wrappers::WatchStream;
 
 pub enum ApiError {
     Denied(&'static str),
@@ -66,6 +63,18 @@ fn bad(e: anyhow::Error) -> ApiError {
 }
 
 pub fn router(app: App) -> Router {
+    routes()
+        .layer(middleware::from_fn_with_state(app.clone(), auth::require_login))
+        .route("/login", post(login))
+        .with_state(app)
+}
+
+/// SPOI: no login; only the desktop app's own window can reach this.
+pub fn local_router(app: App) -> Router {
+    routes().layer(Extension(User { name: "local".into(), local: true })).with_state(app)
+}
+
+fn routes() -> Router<App> {
     Router::new()
         .route("/me", get(me))
         .route("/logout", post(logout))
@@ -76,16 +85,14 @@ pub fn router(app: App) -> Router {
         .route("/servers/{id}/history", get(server_history))
         .route("/mounts/{id}/history", get(mount_history))
         .route("/mounts/{id}/songs", get(songs))
+        .route("/report", get(report))
         .route("/listeners", get(listeners))
         .route("/uploads", get(uploads))
         .route("/uploads/{id}", patch(change_upload))
         .route("/uploads/{id}/preview", get(preview))
         .route("/events", get(events))
-        .route("/live", get(live))
+        .route("/wait", get(wait))
         .fallback(|| async { ApiError::NotFound })
-        .layer(middleware::from_fn_with_state(app.clone(), auth::require_login))
-        .route("/login", post(login))
-        .with_state(app)
 }
 
 #[derive(Deserialize)]
@@ -115,8 +122,8 @@ async fn logout(
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
 }
 
-async fn me(Extension(User(name)): Extension<User>) -> Json<Value> {
-    Json(json!({ "user": name }))
+async fn me(Extension(user): Extension<User>) -> Json<Value> {
+    Json(json!({ "user": user.name, "local": user.local }))
 }
 
 #[derive(FromRow)]
@@ -335,6 +342,11 @@ struct SongRow {
     listeners: Option<i64>,
 }
 
+/// Everything we know, as given to templates.
+async fn report(State(app): State<App>) -> Result<Json<Report>, ApiError> {
+    Ok(Json(Report::load(&app.db, None).await?))
+}
+
 async fn songs(State(app): State<App>, Path(id): Path<u32>) -> ApiResult {
     let rows: Vec<SongRow> = sqlx::query_as(
         "SELECT title, started_at, ended_at, listeners FROM song_history
@@ -373,6 +385,7 @@ struct SessionRow {
     user_agent: String,
     referer: String,
     username: String,
+    lag: Option<i64>,
     connected_at: DateTime<Utc>,
     last_seen: DateTime<Utc>,
     disconnected_at: Option<DateTime<Utc>>,
@@ -383,7 +396,7 @@ async fn listeners(State(app): State<App>, Query(s): Query<ListenerSearch>) -> A
         .ok_or_else(|| ApiError::Bad("enter an IP address or a range like 192.0.2.0/24".into()))?;
     let rows: Vec<SessionRow> = sqlx::query_as(
         "SELECT v.name AS server, m.mount, l.client_id, CAST(l.ip AS CHAR) AS ip, l.user_agent,
-                l.referer, l.username, l.connected_at, l.last_seen, l.disconnected_at
+                l.referer, l.username, l.lag, l.connected_at, l.last_seen, l.disconnected_at
          FROM listener_sessions l JOIN mounts m ON m.id = l.mount_id
          JOIN servers v ON v.id = m.server_id
          WHERE l.ip BETWEEN CAST(? AS INET6) AND CAST(? AS INET6)
@@ -398,10 +411,10 @@ async fn listeners(State(app): State<App>, Query(s): Query<ListenerSearch>) -> A
     let rows: Vec<Value> = rows
         .into_iter()
         .map(|r| {
-            let ip = r.ip.parse::<IpAddr>().map_or(r.ip, |ip| ip.to_canonical().to_string());
+            let ip = plain_ip(r.ip);
             json!({
                 "server": r.server, "mount": r.mount, "client_id": r.client_id, "ip": ip,
-                "user_agent": r.user_agent, "referer": r.referer, "username": r.username,
+                "user_agent": r.user_agent, "referer": r.referer, "username": r.username, "lag": r.lag,
                 "connected": r.connected_at.timestamp(), "last_seen": r.last_seen.timestamp(),
                 "disconnected": r.disconnected_at.map(|t| t.timestamp()),
             })
@@ -514,13 +527,19 @@ async fn events(State(app): State<App>) -> ApiResult {
     Ok(Json(json!(rows)))
 }
 
-/// Tells the page when to refresh. Ends after an hour; the browser then
-/// reconnects, which checks the login again.
-async fn live(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let stream = WatchStream::new(app.updates.subscribe())
-        .map(|n| Ok(Event::default().event("update").data(n.to_string())))
-        .take_until(tokio::time::sleep(Duration::from_secs(3600)));
-    Sse::new(stream).keep_alive(KeepAlive::default())
+#[derive(Deserialize)]
+struct Since {
+    #[serde(default)]
+    since: u64,
+}
+
+/// Answers as soon as something changed since the given number, or after 25
+/// seconds. The page calls this in a loop to stay current.
+async fn wait(State(app): State<App>, Query(q): Query<Since>) -> Json<Value> {
+    let mut updates = app.updates.subscribe();
+    let changed = updates.wait_for(|n| *n != q.since);
+    let _ = tokio::time::timeout(Duration::from_secs(25), changed).await;
+    Json(json!({ "now": *app.updates.borrow() }))
 }
 
 #[cfg(test)]

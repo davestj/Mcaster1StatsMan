@@ -19,6 +19,7 @@
   .totals { display: flex; flex-wrap: wrap; gap: 8px 40px; margin: 20px 0 0; }
   .totals b { display: block; font-size: 32px; line-height: 1.2; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+  .scroll { overflow-x: auto; }
   .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); align-items: start; }
   .head { display: flex; gap: 12px; justify-content: space-between; }
   .head > :first-child { min-width: 0; }
@@ -89,6 +90,18 @@
   {%- else %}
     <p>No stations are live right now.</p>
   {%- endfor %}
+  </div>
+
+  <h2>Connected listeners</h2>
+  <div class="card scroll">
+    <table>
+      <tr><th>IP</th><th>Station</th><th>Connected</th><th>Listening for</th><th>Player</th></tr>
+      {%- for l in listeners %}
+      <tr><td>{{ l.ip }}</td><td>{{ l.mount }}</td><td>{{ l.connected|date }}</td><td>{{ l.duration|duration }}</td><td>{{ l.user_agent }}</td></tr>
+      {%- else %}
+      <tr><td colspan="5">Nobody is connected right now.</td></tr>
+      {%- endfor %}
+    </table>
   </div>
 
   {%- if servers|length > 1 %}

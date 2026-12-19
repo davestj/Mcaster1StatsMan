@@ -3,5 +3,9 @@
   "totals": {{ totals }},
   "servers": {{ servers }},
   "mounts": {{ mounts }},
+  "idle_mounts": {{ idle_mounts }},
+  "listeners": {{ listeners }},
+  "sessions": {{ sessions }},
+  "events": {{ events }},
   "hours": {{ hours }}
 }

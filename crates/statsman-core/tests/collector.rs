@@ -122,6 +122,11 @@ async fn full_story() {
     assert!(one::<bool>(&pool, first_delta).await);
     let started = "SELECT CAST(started_at AS CHAR) FROM song_history";
     assert_eq!(one::<String>(&pool, started).await, "2026-12-19 03:37:29");
+    let source =
+        "SELECT JSON_VALUE(data, '$.source_ip') FROM mount_latest ORDER BY mount_id LIMIT 1";
+    assert_eq!(one::<String>(&pool, source).await, "192.0.2.1");
+    let host = "SELECT JSON_VALUE(data, '$.host') FROM server_latest";
+    assert_eq!(one::<String>(&pool, host).await, "dnas.example.com");
     let by_subnet = "SELECT COUNT(*) FROM listener_sessions
                      WHERE ip BETWEEN '::ffff:192.0.2.0' AND '::ffff:192.0.2.255'";
     assert_eq!(one::<i64>(&pool, by_subnet).await, 1);

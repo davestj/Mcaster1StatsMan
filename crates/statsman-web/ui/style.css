@@ -69,4 +69,5 @@ tr.selected td { background: var(--page); }
 .chart text { fill: var(--muted); font-size: 11px; }
 .tip { position: absolute; top: 24px; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .15); }
 .tip b { display: block; }
-#songs { margin-top: 16px; }
+#songs, #details { margin-top: 16px; }
+summary { cursor: pointer; font-weight: 600; }
