@@ -425,3 +425,12 @@ async fn status(pool: &sqlx::MySqlPool) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_file_matches_cargo() {
+        let file = include_str!("../../../VERSION.txt").trim();
+        assert_eq!(file, env!("CARGO_PKG_VERSION"), "change VERSION.txt and Cargo.toml together");
+    }
+}

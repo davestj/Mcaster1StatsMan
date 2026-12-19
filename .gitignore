@@ -1,8 +1,86 @@
-/target/
-.DS_Store
-*.log
+# This repository is public. Anything that holds a password, key, address or
+# collected data belongs below. If a secret is ever committed, change it at once:
+# deleting the file later does not remove it from the history.
+
+# --- Secrets -----------------------------------------------------------------
+# StatsMan's own settings, encryption key and web certificate
+statsman.toml
 *.key
-/config/statsman.toml
-/crates/statsman-app/gen/
+*.pem
+# Certificates and signing identities (Apple, Windows, GPG)
+*.p8
+*.p12
+*.pfx
+*.cer
+*.crt
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.keystore
+*.jks
+*.asc
+*.gpg
+# SSH
+id_rsa*
+id_ed25519*
+id_ecdsa*
+known_hosts
+/ssh_config
+# Passwords and tokens
+.env
+.env.*
+!.env.example
+.my.cnf
+*.cnf
+.netrc
+.npmrc
+credentials*.json
+secrets.*
+# Cargo registry tokens (shared build settings in .cargo/config.toml are fine)
+.cargo/credentials*
+
+# --- Collected data: listener IPs and password hashes ------------------------
+*.sql.gz
+*.dump
+*.sqlite
+*.db
+/backups/
+/dumps/
+/out/
+# Plain .sql is allowed only for the schema
+*.sql
+!/migrations/*.sql
+
+# --- Private notes -----------------------------------------------------------
+# Security notes about our own systems; SPOI.md is the public list
+*.local.md
+*.local.toml
+CLAUDE.local.md
+.claude/settings.local.json
+
+# --- Logs, dumps and captures ------------------------------------------------
+*.log
+core.*
+*.pcap
+*.pcapng
+*.har
+
+# --- Build output ------------------------------------------------------------
+/target/
 /installer/
-SPOI.local.md
+/crates/statsman-app/gen/
+*.dSYM/
+
+# --- Editors and systems -----------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*~
+*.bak
+*.bak.*
+*.bak-*
+*.orig
+*.old

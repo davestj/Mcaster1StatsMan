@@ -18,7 +18,9 @@ unset LDFLAGS CPPFLAGS CFLAGS PKG_CONFIG_PATH
 
 NAME=Mcaster1StatsMan
 PROFILE="${NOTARY_PROFILE:-Mcaster1}"
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION=$(cat VERSION.txt)
+# Package receipts only take numbers.
+NUMBER=${VERSION%%-*}
 OUT=installer
 PKG="$OUT/$NAME-$VERSION-macOS.pkg"
 DMG="$OUT/$NAME-$VERSION-macOS.dmg"
@@ -62,7 +64,7 @@ pkgbuild --analyze --root "$WORK/root" "$WORK/parts.plist" > /dev/null
 # Always install to /Applications, even if a copy exists somewhere else.
 plutil -replace 0.BundleIsRelocatable -bool false "$WORK/parts.plist"
 pkgbuild --root "$WORK/root" --component-plist "$WORK/parts.plist" --scripts "$WORK/scripts" \
-    --identifier com.mcaster1.statsman.pkg --version "$VERSION" --install-location / \
+    --identifier com.mcaster1.statsman.pkg --version "$NUMBER" --install-location / \
     "$WORK/component.pkg" > /dev/null
 cat > "$WORK/distribution.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
@@ -72,7 +74,7 @@ cat > "$WORK/distribution.xml" <<XML
     <volume-check><allowed-os-versions><os-version min="12.0"/></allowed-os-versions></volume-check>
     <choices-outline><line choice="default"/></choices-outline>
     <choice id="default" title="$NAME"><pkg-ref id="com.mcaster1.statsman.pkg"/></choice>
-    <pkg-ref id="com.mcaster1.statsman.pkg" version="$VERSION">component.pkg<must-close><app id="com.mcaster1.statsman"/></must-close></pkg-ref>
+    <pkg-ref id="com.mcaster1.statsman.pkg" version="$NUMBER">component.pkg<must-close><app id="com.mcaster1.statsman"/></must-close></pkg-ref>
 </installer-gui-script>
 XML
 rm -f "$PKG" "$DMG"

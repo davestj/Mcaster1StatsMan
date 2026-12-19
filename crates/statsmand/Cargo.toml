@@ -3,6 +3,8 @@ name = "statsmand"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -12,8 +14,8 @@ directories = "6.0.0"
 rpassword = "7.5.5"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["mysql"] }
-statsman-core = { version = "0.1.0", path = "../statsman-core" }
-statsman-web = { version = "0.1.0", path = "../statsman-web" }
+statsman-core = { path = "../statsman-core" }
+statsman-web = { path = "../statsman-web" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
