@@ -1,0 +1,479 @@
+//! The JSON API. Every route except login needs a session.
+//! Changes take a JSON body, which other web sites cannot send here.
+
+use crate::App;
+use crate::auth::{self, User};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Extension, Json, Router, middleware};
+use chrono::{DateTime, Utc};
+use futures_util::{Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::FromRow;
+use statsman_core::{db, dnas};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+use tokio_stream::wrappers::WatchStream;
+
+pub enum ApiError {
+    Denied(&'static str),
+    TooMany,
+    Bad(String),
+    NotFound,
+    Internal(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        Self::Internal(e.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::Denied(m) => (StatusCode::UNAUTHORIZED, m.to_string()),
+            Self::TooMany => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many failed logins, wait 5 minutes".to_string(),
+            ),
+            Self::Bad(m) => (StatusCode::BAD_REQUEST, m),
+            Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_string()),
+            Self::Internal(e) => {
+                tracing::error!("web request failed: {e:#}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error, see the log".to_string())
+            }
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+/// Problems the user can fix, as opposed to database trouble.
+fn bad(e: anyhow::Error) -> ApiError {
+    if e.downcast_ref::<sqlx::Error>().is_some() {
+        ApiError::Internal(e)
+    } else {
+        ApiError::Bad(format!("{e:#}"))
+    }
+}
+
+pub fn router(app: App) -> Router {
+    Router::new()
+        .route("/me", get(me))
+        .route("/logout", post(logout))
+        .route("/overview", get(overview))
+        .route("/collector", post(set_collector))
+        .route("/servers", post(add_server))
+        .route("/servers/{id}", patch(change_server))
+        .route("/servers/{id}/history", get(server_history))
+        .route("/mounts/{id}/history", get(mount_history))
+        .route("/mounts/{id}/songs", get(songs))
+        .route("/listeners", get(listeners))
+        .route("/events", get(events))
+        .route("/live", get(live))
+        .fallback(|| async { ApiError::NotFound })
+        .layer(middleware::from_fn_with_state(app.clone(), auth::require_login))
+        .route("/login", post(login))
+        .with_state(app)
+}
+
+#[derive(Deserialize)]
+struct Login {
+    username: String,
+    password: String,
+}
+
+async fn login(
+    State(app): State<App>,
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    Json(body): Json<Login>,
+) -> Result<Response, ApiError> {
+    let cookie = auth::login(&app, from.ip(), &body.username, body.password).await?;
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+#[derive(Deserialize)]
+struct Empty {}
+
+async fn logout(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(Empty {}): Json<Empty>,
+) -> Result<Response, ApiError> {
+    let cookie = auth::logout(&app, &headers).await?;
+    Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+async fn me(Extension(User(name)): Extension<User>) -> Json<Value> {
+    Json(json!({ "user": name }))
+}
+
+#[derive(FromRow)]
+struct MountRow {
+    id: u32,
+    server_id: u32,
+    mount: String,
+    is_live: bool,
+    stream_name: String,
+    genre: String,
+    content_type: String,
+    bitrate_kbps: Option<i64>,
+    listeners: Option<i64>,
+    listener_peak: Option<i64>,
+    title: Option<String>,
+}
+
+async fn overview(State(app): State<App>) -> ApiResult {
+    let rows: Vec<MountRow> = sqlx::query_as(
+        "SELECT m.id, m.server_id, m.mount, m.is_live, m.stream_name, m.genre, m.content_type,
+                m.bitrate_kbps, x.listeners, x.listener_peak, s.title
+         FROM mounts m
+         LEFT JOIN mount_samples x ON x.mount_id = m.id
+           AND x.ts = (SELECT MAX(ts) FROM mount_samples y WHERE y.mount_id = m.id)
+         LEFT JOIN song_history s ON s.mount_id = m.id AND s.ended_at IS NULL
+         ORDER BY m.mount",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    let mut mounts: HashMap<u32, Vec<Value>> = HashMap::new();
+    for m in rows {
+        mounts.entry(m.server_id).or_default().push(json!({
+            "id": m.id, "mount": m.mount, "live": m.is_live, "name": m.stream_name,
+            "genre": m.genre, "type": m.content_type, "bitrate_kbps": m.bitrate_kbps,
+            "listeners": m.listeners.filter(|_| m.is_live),
+            "peak": m.listener_peak.filter(|_| m.is_live), "title": m.title,
+        }));
+    }
+    let servers: Vec<Value> = db::server_statuses(&app.db)
+        .await?
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id, "name": s.name, "url": s.base_url, "enabled": s.enabled,
+                "interval_s": s.poll_interval_s, "admin_user": s.admin_user,
+                "last_ok": s.last_ok_at.map(|t| t.timestamp()), "error": s.last_error,
+                "listeners": s.listeners, "mounts": mounts.remove(&s.id).unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "collecting": db::collector_running(&app.db).await?,
+        "version": env!("CARGO_PKG_VERSION"),
+        "servers": servers,
+    })))
+}
+
+#[derive(Deserialize)]
+struct CollectorChange {
+    running: bool,
+}
+
+async fn set_collector(State(app): State<App>, Json(c): Json<CollectorChange>) -> ApiResult {
+    db::set_collector_running(&app.db, c.running).await?;
+    app.updates.send_modify(|n| *n += 1);
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewServer {
+    name: String,
+    url: String,
+    interval_s: u32,
+    admin_user: Option<String>,
+    admin_password: Option<String>,
+}
+
+async fn add_server(State(app): State<App>, Json(s): Json<NewServer>) -> ApiResult {
+    let url = dnas::normalize_url(&s.url).map_err(bad)?;
+    let admin = admin_login(&s.admin_user, &s.admin_password)?;
+    let id = db::add_server(&app.db, &app.vault, &s.name, &url, s.interval_s, admin)
+        .await
+        .map_err(bad)?;
+    app.updates.send_modify(|n| *n += 1);
+    Ok(Json(json!({ "id": id })))
+}
+
+fn admin_login<'a>(
+    user: &'a Option<String>,
+    password: &'a Option<String>,
+) -> Result<Option<(&'a str, &'a str)>, ApiError> {
+    match (user.as_deref().unwrap_or(""), password.as_deref().unwrap_or("")) {
+        ("", "") => Ok(None),
+        ("", _) | (_, "") => Err(ApiError::Bad("enter both admin user and password".into())),
+        both => Ok(Some(both)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerChange {
+    enabled: Option<bool>,
+    interval_s: Option<u32>,
+    admin_user: Option<String>,
+    admin_password: Option<String>,
+}
+
+async fn change_server(
+    State(app): State<App>,
+    Path(id): Path<u32>,
+    Json(c): Json<ServerChange>,
+) -> ApiResult {
+    let server = db::server_by_id(&app.db, id).await?.ok_or(ApiError::NotFound)?;
+    let admin = admin_login(&c.admin_user, &c.admin_password)?;
+    if let Some(interval) = c.interval_s {
+        db::set_interval(&app.db, id, interval).await.map_err(bad)?;
+    }
+    if let Some((user, password)) = admin {
+        db::set_admin(&app.db, &app.vault, &server, user, password).await?;
+    }
+    if let Some(enabled) = c.enabled {
+        db::set_enabled(&app.db, id, enabled).await?;
+    }
+    app.updates.send_modify(|n| *n += 1);
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Range {
+    hours: u32,
+}
+
+/// One chart point. Averages and peaks are the same for single samples.
+#[derive(FromRow)]
+struct Point {
+    t: DateTime<Utc>,
+    avg: Option<f64>,
+    peak: Option<i64>,
+    read: Option<i64>,
+    sent: Option<i64>,
+}
+
+/// Picks the summary level that gives a few hundred points.
+/// None means individual samples.
+fn bucket_for(hours: u32) -> Option<u32> {
+    match hours {
+        0..=6 => None,
+        7..=72 => Some(300),
+        73..=1440 => Some(3600),
+        _ => Some(86400),
+    }
+}
+
+const MOUNT_RAW: &str = "SELECT ts AS t, CAST(listeners AS DOUBLE) AS avg, listeners AS peak,
+       bytes_read_delta AS `read`, bytes_sent_delta AS sent
+     FROM mount_samples WHERE mount_id = ? AND ts > UTC_TIMESTAMP() - INTERVAL ? HOUR ORDER BY ts";
+const SERVER_RAW: &str = "SELECT ts AS t, CAST(listeners AS DOUBLE) AS avg, listeners AS peak,
+       kbytes_read_delta * 1024 AS `read`, kbytes_sent_delta * 1024 AS sent
+     FROM server_samples WHERE server_id = ? AND ts > UTC_TIMESTAMP() - INTERVAL ? HOUR ORDER BY ts";
+const MOUNT_SUMMARY: &str =
+    "SELECT start AS t, CAST(listeners_sum / NULLIF(samples, 0) AS DOUBLE) AS avg,
+       listeners_max AS peak, bytes_read AS `read`, bytes_sent AS sent
+     FROM mount_rollups WHERE mount_id = ? AND start > UTC_TIMESTAMP() - INTERVAL ? HOUR
+       AND bucket_s = ? ORDER BY start";
+const SERVER_SUMMARY: &str =
+    "SELECT start AS t, CAST(listeners_sum / NULLIF(samples, 0) AS DOUBLE) AS avg,
+       listeners_max AS peak, bytes_read AS `read`, bytes_sent AS sent
+     FROM server_rollups WHERE server_id = ? AND start > UTC_TIMESTAMP() - INTERVAL ? HOUR
+       AND bucket_s = ? ORDER BY start";
+
+async fn history(
+    app: &App,
+    raw: &'static str,
+    summary: &'static str,
+    id: u32,
+    hours: u32,
+) -> ApiResult {
+    let hours = hours.clamp(1, 24 * 366 * 5);
+    let bucket = bucket_for(hours);
+    let query = sqlx::query_as(if bucket.is_some() { summary } else { raw }).bind(id).bind(hours);
+    let points: Vec<Point> = match bucket {
+        Some(b) => query.bind(b),
+        None => query,
+    }
+    .fetch_all(&app.db)
+    .await?;
+    let points: Vec<Value> = points
+        .into_iter()
+        .map(|p| json!([p.t.timestamp(), p.avg, p.peak, p.read, p.sent]))
+        .collect();
+    Ok(Json(json!({ "bucket_s": bucket, "points": points })))
+}
+
+async fn server_history(
+    State(app): State<App>,
+    Path(id): Path<u32>,
+    Query(r): Query<Range>,
+) -> ApiResult {
+    history(&app, SERVER_RAW, SERVER_SUMMARY, id, r.hours).await
+}
+
+async fn mount_history(
+    State(app): State<App>,
+    Path(id): Path<u32>,
+    Query(r): Query<Range>,
+) -> ApiResult {
+    history(&app, MOUNT_RAW, MOUNT_SUMMARY, id, r.hours).await
+}
+
+#[derive(FromRow)]
+struct SongRow {
+    title: String,
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    listeners: Option<i64>,
+}
+
+async fn songs(State(app): State<App>, Path(id): Path<u32>) -> ApiResult {
+    let rows: Vec<SongRow> = sqlx::query_as(
+        "SELECT title, started_at, ended_at, listeners FROM song_history
+         WHERE mount_id = ? ORDER BY started_at DESC, id DESC LIMIT 100",
+    )
+    .bind(id)
+    .fetch_all(&app.db)
+    .await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|s| {
+            json!({
+                "title": s.title, "start": s.started_at.timestamp(),
+                "end": s.ended_at.map(|t| t.timestamp()), "listeners": s.listeners,
+            })
+        })
+        .collect();
+    Ok(Json(json!(rows)))
+}
+
+#[derive(Deserialize)]
+struct ListenerSearch {
+    /// Address or range such as 192.0.2.0/24. Empty shows everyone.
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    online: bool,
+}
+
+#[derive(FromRow)]
+struct SessionRow {
+    server: String,
+    mount: String,
+    client_id: u64,
+    ip: String,
+    user_agent: String,
+    referer: String,
+    username: String,
+    connected_at: DateTime<Utc>,
+    last_seen: DateTime<Utc>,
+    disconnected_at: Option<DateTime<Utc>>,
+}
+
+async fn listeners(State(app): State<App>, Query(s): Query<ListenerSearch>) -> ApiResult {
+    let (low, high) = ip_range(&s.ip)
+        .ok_or_else(|| ApiError::Bad("enter an IP address or a range like 192.0.2.0/24".into()))?;
+    let rows: Vec<SessionRow> = sqlx::query_as(
+        "SELECT v.name AS server, m.mount, l.client_id, CAST(l.ip AS CHAR) AS ip, l.user_agent,
+                l.referer, l.username, l.connected_at, l.last_seen, l.disconnected_at
+         FROM listener_sessions l JOIN mounts m ON m.id = l.mount_id
+         JOIN servers v ON v.id = m.server_id
+         WHERE l.ip BETWEEN CAST(? AS INET6) AND CAST(? AS INET6)
+           AND (NOT ? OR l.disconnected_at IS NULL)
+         ORDER BY l.connected_at DESC, l.id DESC LIMIT 500",
+    )
+    .bind(low.to_string())
+    .bind(high.to_string())
+    .bind(s.online)
+    .fetch_all(&app.db)
+    .await?;
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let ip = r.ip.parse::<IpAddr>().map_or(r.ip, |ip| ip.to_canonical().to_string());
+            json!({
+                "server": r.server, "mount": r.mount, "client_id": r.client_id, "ip": ip,
+                "user_agent": r.user_agent, "referer": r.referer, "username": r.username,
+                "connected": r.connected_at.timestamp(), "last_seen": r.last_seen.timestamp(),
+                "disconnected": r.disconnected_at.map(|t| t.timestamp()),
+            })
+        })
+        .collect();
+    Ok(Json(json!(rows)))
+}
+
+/// First and last address of "a.b.c.d", "x::y", either with /bits, or "" for all.
+fn ip_range(text: &str) -> Option<(Ipv6Addr, Ipv6Addr)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some((Ipv6Addr::from(0u128), Ipv6Addr::from(u128::MAX)));
+    }
+    let (address, bits) = match text.split_once('/') {
+        Some((a, b)) => (a, Some(b.parse::<u32>().ok()?)),
+        None => (text, None),
+    };
+    // IPv4 is stored as ::ffff:a.b.c.d, so its prefix starts 96 bits in.
+    let (address, bits) = match address.parse::<IpAddr>().ok()? {
+        IpAddr::V4(a) if bits.unwrap_or(32) <= 32 => (a.to_ipv6_mapped(), 96 + bits.unwrap_or(32)),
+        IpAddr::V6(a) if bits.unwrap_or(128) <= 128 => (a, bits.unwrap_or(128)),
+        _ => return None,
+    };
+    let host = u128::MAX.checked_shr(bits).unwrap_or(0);
+    let n = u128::from(address);
+    Some(((n & !host).into(), (n | host).into()))
+}
+
+#[derive(FromRow, Serialize)]
+struct EventRow {
+    #[serde(serialize_with = "unix")]
+    ts: DateTime<Utc>,
+    server: Option<String>,
+    kind: String,
+    message: String,
+}
+
+fn unix<S: serde::Serializer>(t: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_i64(t.timestamp())
+}
+
+async fn events(State(app): State<App>) -> ApiResult {
+    let rows: Vec<EventRow> = sqlx::query_as(
+        "SELECT e.ts, s.name AS server, e.kind, e.message FROM events e
+         LEFT JOIN servers s ON s.id = e.server_id ORDER BY e.ts DESC, e.id DESC LIMIT 200",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    Ok(Json(json!(rows)))
+}
+
+/// Tells the page when to refresh. Ends after an hour; the browser then
+/// reconnects, which checks the login again.
+async fn live(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let stream = WatchStream::new(app.updates.subscribe())
+        .map(|n| Ok(Event::default().event("update").data(n.to_string())))
+        .take_until(tokio::time::sleep(Duration::from_secs(3600)));
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ip_ranges() {
+        let r = |s| ip_range(s).map(|(a, b)| format!("{a} {b}"));
+        assert_eq!(r("192.0.2.9").unwrap(), "::ffff:192.0.2.9 ::ffff:192.0.2.9");
+        assert_eq!(r(" 192.0.2.9/24 ").unwrap(), "::ffff:192.0.2.0 ::ffff:192.0.2.255");
+        assert_eq!(r("2001:db8::5/64").unwrap(), "2001:db8:: 2001:db8::ffff:ffff:ffff:ffff");
+        assert_eq!(r("0.0.0.0/0").unwrap(), "::ffff:0.0.0.0 ::ffff:255.255.255.255");
+        assert_eq!(ip_range("::/0"), ip_range(""));
+        for bad in ["x", "1.2.3", "1.2.3.4/33", "::1/129", "1.2.3.4/"] {
+            assert_eq!(ip_range(bad), None, "{bad}");
+        }
+    }
+}

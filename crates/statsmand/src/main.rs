@@ -1,9 +1,11 @@
-//! statsmand: the StatsMan collector and its command line.
+//! statsmand: the StatsMan collector, web server and command line.
+
+mod service;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use statsman_core::collector::{Collector, Lock, Outcome, State};
-use statsman_core::config::Config;
+use statsman_core::config::{Config, Web};
 use statsman_core::crypto::Vault;
 use statsman_core::db;
 use statsman_core::dnas::{Client, normalize_url};
@@ -29,7 +31,13 @@ enum Command {
     /// Manage the stored server list
     #[command(subcommand)]
     Server(ServerCommand),
-    /// Collect stats until stopped with Ctrl-C
+    /// Manage who can log in to the web page
+    #[command(subcommand)]
+    User(UserCommand),
+    /// Run in the background and start at login
+    #[command(subcommand)]
+    Service(service::Command),
+    /// Collect stats and serve the web page until stopped with Ctrl-C
     Run,
     /// Poll every enabled server once and exit
     Once,
@@ -61,6 +69,14 @@ enum ServerCommand {
     Disable { server: String },
 }
 
+#[derive(Subcommand)]
+enum UserCommand {
+    /// Create a web user, or change their password
+    Set { name: String },
+    /// Delete a web user
+    Remove { name: String },
+}
+
 #[derive(Args)]
 struct Admin {
     /// Admin user, needed for listener IPs; asks for the password
@@ -70,9 +86,9 @@ struct Admin {
 
 /// Asks for the password, or reads one line when input is piped in.
 /// Never a command-line option: those show up in `ps` and shell history.
-fn read_password() -> Result<String> {
+fn read_password(prompt: &str) -> Result<String> {
     let password = if std::io::stdin().is_terminal() {
-        rpassword::prompt_password("Admin password: ")?
+        rpassword::prompt_password(format!("{prompt}: "))?
     } else {
         let mut line = String::new();
         std::io::stdin().read_line(&mut line)?;
@@ -104,6 +120,8 @@ fn is_broken_pipe(e: &anyhow::Error) -> bool {
 }
 
 async fn run_command() -> Result<()> {
+    // Two TLS backends may be compiled in, so rustls must be told which to use.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -125,6 +143,9 @@ async fn run_command() -> Result<()> {
         Config::default().create(&path)?;
         println!("created {}", path.display());
     }
+    if let Command::Service(command) = &cli.command {
+        return service::handle(command, &path);
+    }
     let config = Config::load(&path)?;
     let vault = Vault::open(&path.with_extension("key"))?;
     if matches!(cli.command, Command::Init) {
@@ -135,13 +156,28 @@ async fn run_command() -> Result<()> {
     let pool = db::connect(&config.database).await?;
 
     match cli.command {
-        Command::Init | Command::Test { .. } => unreachable!("handled above"),
+        Command::Init | Command::Test { .. } | Command::Service(_) => unreachable!("handled above"),
         Command::Server(command) => server(&pool, &vault, command).await?,
         Command::Run => {
-            let collector = Collector { db: pool, vault, client: Client::new()? };
-            collector.run(shutdown_signal()?).await?;
+            let data_dir = path.parent().context("config file has no folder")?;
+            run(pool, vault, &config.web, data_dir).await?;
         }
-        Command::Once => once(Collector { db: pool, vault, client: Client::new()? }).await?,
+        Command::Once => {
+            let updates = Default::default();
+            once(Collector { db: pool, vault, client: Client::new()?, updates }).await?;
+        }
+        Command::User(UserCommand::Set { name }) => {
+            let password = read_password("New password")?;
+            if std::io::stdin().is_terminal() {
+                ensure!(password == read_password("Again")?, "the passwords differ");
+            }
+            statsman_web::auth::set_user(&pool, &name, &password).await?;
+            println!("saved user {name}");
+        }
+        Command::User(UserCommand::Remove { name }) => {
+            statsman_web::auth::remove_user(&pool, &name).await?;
+            println!("removed user {name}");
+        }
         Command::Start => {
             db::set_collector_running(&pool, true).await?;
             println!("collecting is on (needs `statsmand run` to be active)");
@@ -151,6 +187,41 @@ async fn run_command() -> Result<()> {
             println!("collecting is off");
         }
         Command::Status => status(&pool).await?,
+    }
+    Ok(())
+}
+
+/// Collector and web server together; if either fails, both end.
+async fn run(
+    pool: sqlx::MySqlPool,
+    vault: Vault,
+    web: &Web,
+    data_dir: &std::path::Path,
+) -> Result<()> {
+    let signal = shutdown_signal()?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        signal.await;
+        stop.send_replace(true);
+    });
+    let wait = move || {
+        let mut stopped = stopped.clone();
+        async move {
+            let _ = stopped.wait_for(|stop| *stop).await;
+        }
+    };
+    let updates = tokio::sync::watch::Sender::default();
+    let app = statsman_web::App {
+        db: pool.clone(),
+        vault: vault.clone(),
+        updates: updates.clone(),
+        logins: Default::default(),
+    };
+    let collector = Collector { db: pool, vault, client: Client::new()?, updates };
+    if web.enabled {
+        tokio::try_join!(collector.run(wait()), statsman_web::serve(web, data_dir, app, wait()),)?;
+    } else {
+        collector.run(wait()).await?;
     }
     Ok(())
 }
@@ -202,7 +273,7 @@ async fn server(pool: &sqlx::MySqlPool, vault: &Vault, command: ServerCommand) -
             let password = match &admin.admin_user {
                 Some(_) => {
                     warn_if_plain_http(&url);
-                    Some(read_password()?)
+                    Some(read_password("Admin password")?)
                 }
                 None => None,
             };
@@ -213,7 +284,7 @@ async fn server(pool: &sqlx::MySqlPool, vault: &Vault, command: ServerCommand) -
         ServerCommand::SetAdmin { server, user } => {
             let server = db::find_server(pool, &server).await?;
             warn_if_plain_http(&server.base_url);
-            db::set_admin(pool, vault, &server, &user, &read_password()?).await?;
+            db::set_admin(pool, vault, &server, &user, &read_password("Admin password")?).await?;
             println!("admin login saved for {}", server.name);
         }
         ServerCommand::Enable { server } => set_enabled(pool, &server, true).await?,

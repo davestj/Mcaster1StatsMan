@@ -1,15 +1,44 @@
-//! Local settings file (TOML). It only says how to reach the database;
-//! servers and all other settings live in the database itself.
+//! Local settings file (TOML). It says how to reach the database and where
+//! the web interface listens; everything else lives in the database itself.
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub database: Database,
+    pub web: Web,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Web {
+    pub enabled: bool,
+    /// 127.0.0.1 is this computer only; 0.0.0.0 allows remote access.
+    pub listen: SocketAddr,
+    /// Extra host names for the automatic self-signed certificate.
+    pub names: Vec<String>,
+    /// Your own certificate (PEM, full chain) and its key. Set both or neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cert: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<PathBuf>,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: SocketAddr::from(([127, 0, 0, 1], 8943)),
+            names: Vec::new(),
+            cert: None,
+            key: None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -62,6 +91,10 @@ impl Config {
         ensure!(
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
             "database name may only contain letters, digits and _"
+        );
+        ensure!(
+            config.web.cert.is_some() == config.web.key.is_some(),
+            "set both web.cert and web.key, or neither"
         );
         Ok(config)
     }

@@ -1,0 +1,315 @@
+// Stream titles, user agents and the like come from strangers: they are only
+// ever inserted as text, never as HTML.
+import { lineChart } from '/chart.js';
+
+const $ = selector => document.querySelector(selector);
+const number = new Intl.NumberFormat();
+
+function el(tag, options = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), options);
+  node.append(...children.filter(c => c !== null && c !== undefined));
+  return node;
+}
+
+async function api(path, { method = 'GET', body } = {}) {
+  const options = { method };
+  if (body) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(`/api${path}`, options);
+  const data = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
+  if (response.status === 401 && path !== '/login') showLogin();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+
+const when = t => t ? new Date(t * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' }) : '';
+const count = n => n === null || n === undefined ? '–' : number.format(n);
+
+function duration(seconds) {
+  const [d, h, m] = [Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60];
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${Math.floor(seconds) % 60}s` : `${Math.floor(seconds)}s`;
+}
+
+// columns: [heading, cell(row) -> string or node, class]
+function table(target, columns, rows, empty, rowClass = () => '') {
+  target.replaceChildren(
+    el('thead', {}, el('tr', {}, ...columns.map(([name, , cls]) => el('th', { textContent: name, className: cls ?? '' })))),
+    el('tbody', {}, ...rows.map(row => el('tr', { className: rowClass(row) },
+      ...columns.map(([, cell, cls]) => el('td', { className: cls ?? '' }, cell(row)))))));
+  if (!rows.length) target.tBodies[0].append(el('tr', {}, el('td', { colSpan: columns.length, className: 'muted', textContent: empty })));
+}
+
+// ---- login ----
+
+let events = null;
+
+function showLogin() {
+  events?.close();
+  events = null;
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  $('#login [name=username]').focus();
+}
+
+// Runs a form's action and shows any problem inside that form.
+function onSubmit(form, action) {
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const error = form.querySelector('.error');
+    const button = form.querySelector('button.primary');
+    error.textContent = '';
+    button.disabled = true;
+    try {
+      await action(Object.fromEntries(new FormData(form)));
+    } catch (problem) {
+      error.textContent = problem.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+onSubmit($('#login'), async form => {
+  await api('/login', { method: 'POST', body: form });
+  $('#login').reset();
+  await start();
+});
+
+$('#logout').addEventListener('click', async () => {
+  await api('/logout', { method: 'POST', body: {} });
+  showLogin();
+});
+
+// ---- overview ----
+
+let state = null;
+let selected = null; // {kind: 'servers' | 'mounts', id}
+let hours = 6;
+let asTable = false;
+
+function status(server) {
+  const [cls, text] = !server.enabled ? ['', 'Disabled']
+    : server.error ? ['bad', 'Down']
+    : server.last_ok ? ['good', 'Up'] : ['', 'Waiting'];
+  return el('span', { className: `status ${cls}`, textContent: text, title: server.error ?? '' });
+}
+
+function pick(kind, row, text) {
+  return el('button', { className: 'link', textContent: text, onclick: () => { selected = { kind, id: row.id }; render(); loadHistory(); } });
+}
+
+const isSelected = kind => row => selected?.kind === kind && selected.id === row.id ? 'selected' : '';
+
+function render() {
+  const up = state.servers.filter(s => s.enabled && !s.error && s.last_ok);
+  const live = up.flatMap(s => s.mounts.filter(m => m.live));
+  $('#tiles').replaceChildren(...[
+    ['Listeners now', count(up.reduce((sum, s) => sum + (s.listeners ?? 0), 0))],
+    ['Live mounts', count(live.length)],
+    ['Servers up', `${up.length} of ${state.servers.filter(s => s.enabled).length}`],
+  ].map(([label, value]) => el('div', { className: 'tile' }, el('span', { className: 'muted', textContent: label }), el('b', { textContent: value }))));
+
+  $('#collect').textContent = state.collecting ? 'Stop collecting' : 'Start collecting';
+  table($('#servers'), [
+    ['Server', s => pick('servers', s, s.name)],
+    ['Status', status, 'nowrap'],
+    ['Listeners', s => count(s.error ? null : s.listeners), 'num'],
+    ['Live mounts', s => count(s.error ? null : s.mounts.filter(m => m.live).length), 'num'],
+    ['Address', s => s.url],
+    ['Every', s => `${s.interval_s}s`, 'num'],
+    ['Listener IPs', s => s.admin_user ? 'Collected' : 'Needs admin login'],
+    ['Last answer', s => when(s.last_ok), 'nowrap'],
+    ['', s => el('button', { textContent: s.enabled ? 'Disable' : 'Enable', onclick: () => change(`/servers/${s.id}`, 'PATCH', { enabled: !s.enabled }) })],
+  ], state.servers, 'No servers yet. Add one to start collecting.', isSelected('servers'));
+
+  const many = state.servers.length > 1;
+  const mounts = state.servers.flatMap(s => s.mounts.map(m => ({ ...m, server: s })))
+    .sort((a, b) => b.live - a.live || (b.listeners ?? 0) - (a.listeners ?? 0) || a.mount.localeCompare(b.mount));
+  table($('#mounts'), [
+    ['Mount', m => pick('mounts', m, m.mount)],
+    ...(many ? [['Server', m => m.server.name]] : []),
+    ['Status', m => el('span', { className: `status ${m.live && !m.server.error ? 'good' : ''}`, textContent: m.server.error ? 'Unknown' : m.live ? 'Live' : 'Idle' }), 'nowrap'],
+    ['Listeners', m => count(m.server.error ? null : m.listeners), 'num'],
+    ['Peak', m => count(m.peak), 'num'],
+    ['kbps', m => count(m.bitrate_kbps), 'num'],
+    ['Type', m => m.type],
+    ['Now playing', m => m.title ?? ''],
+  ], mounts, 'No mounts seen yet.', isSelected('mounts'));
+}
+
+async function change(path, method, body) {
+  try {
+    await api(path, { method, body });
+    await refresh();
+  } catch (problem) {
+    alert(problem.message);
+  }
+}
+
+$('#collect').addEventListener('click', () => change('/collector', 'POST', { running: !state.collecting }));
+$('#add').addEventListener('click', () => { $('#server-form').hidden = !$('#server-form').hidden; });
+onSubmit($('#server-form'), async form => {
+  await api('/servers', { method: 'POST', body: { ...form, interval_s: Number(form.interval_s) } });
+  $('#server-form').reset();
+  $('#server-form').hidden = true;
+  await refresh();
+});
+
+// ---- history ----
+
+let historyLoaded = 0;
+let historyRequest = 0;
+
+async function loadHistory() {
+  if (!selected) return;
+  const target = selected, request = ++historyRequest, now = Date.now() / 1000;
+  $('#charts').classList.add('loading');
+  try {
+    const [history, songs] = await Promise.all([
+      api(`/${target.kind}/${target.id}/history?hours=${hours}`),
+      target.kind === 'mounts' ? api(`/mounts/${target.id}/songs`) : null,
+    ]);
+    if (request !== historyRequest) return; // something else was picked meanwhile
+    historyLoaded = now;
+    const server = state.servers.find(s => target.kind === 'servers' ? s.id === target.id : s.mounts.some(m => m.id === target.id));
+    const mount = server?.mounts.find(m => target.kind === 'mounts' && m.id === target.id);
+    $('#history-title').textContent = `History: ${mount?.mount ?? server?.name ?? ''}`;
+    drawHistory(history, now, server?.interval_s ?? 30);
+    drawSongs(songs);
+  } finally {
+    if (request === historyRequest) $('#charts').classList.remove('loading');
+  }
+}
+
+function drawHistory({ bucket_s, points }, now, interval) {
+  const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+  const step = bucket_s ?? interval;
+  const rows = points.map(([t, avg, peak, , sent], i) => {
+    const seconds = bucket_s ?? (i ? t - points[i - 1][0] : 0);
+    return { t, avg, peak, kbps: sent === null || !seconds ? null : sent * 8 / 1000 / seconds };
+  });
+  if (asTable) {
+    const list = el('table');
+    table(list, [
+      ['Time', r => when(r.t), 'nowrap'],
+      ...(bucket_s ? [['Average listeners', r => r.avg === null ? '–' : decimal.format(r.avg), 'num'], ['Peak listeners', r => count(r.peak), 'num']]
+        : [['Listeners', r => count(r.peak), 'num']]),
+      ['Sent to listeners (kbps)', r => r.kbps === null ? '–' : decimal.format(r.kbps), 'num'],
+    ], [...rows].reverse(), 'No data for this period yet');
+    $('#charts').replaceChildren(el('div', { className: 'scroll' }, list));
+    return;
+  }
+  const common = { from: now - hours * 3600, to: now, maxGap: step * 3 };
+  const charts = [
+    lineChart({
+      ...common, whole: true, title: bucket_s ? 'Listeners (average)' : 'Listeners',
+      points: rows.map(r => ({ t: r.t, y: r.avg, tip: bucket_s ? [`${decimal.format(r.avg ?? 0)} average`, `peak ${count(r.peak)}`] : [count(r.peak), 'listeners'] })),
+    }),
+    lineChart({
+      ...common, title: 'Sent to listeners (kbps)',
+      points: rows.map(r => ({ t: r.t, y: r.kbps, tip: [`${decimal.format(r.kbps ?? 0)} kbps`, 'sent'] })),
+    }),
+  ];
+  $('#charts').replaceChildren(...charts);
+}
+
+function drawSongs(songs) {
+  $('#songs').replaceChildren();
+  if (!songs) return;
+  const list = el('table');
+  table(list, [
+    ['Started', s => when(s.start), 'nowrap'],
+    ['Song', s => s.title],
+    ['Played for', s => s.end ? duration(s.end - s.start) : 'playing now', 'nowrap'],
+    ['Listeners at start', s => count(s.listeners), 'num'],
+  ], songs, 'No songs recorded yet.');
+  $('#songs').append(el('h2', { textContent: 'Songs' }), el('div', { className: 'scroll' }, list));
+}
+
+$('#ranges').addEventListener('click', e => {
+  if (!e.target.dataset.hours) return;
+  hours = Number(e.target.dataset.hours);
+  for (const b of $('#ranges').children) b.setAttribute('aria-pressed', b === e.target);
+  loadHistory();
+});
+$('#as-table').addEventListener('click', e => {
+  asTable = !asTable;
+  e.target.setAttribute('aria-pressed', asTable);
+  loadHistory();
+});
+
+// ---- listeners and log ----
+
+onSubmit($('#search'), searchListeners);
+
+async function searchListeners() {
+  const form = new FormData($('#search'));
+  const rows = await api(`/listeners?${new URLSearchParams({ ip: form.get('ip'), online: form.has('online') })}`);
+  const noLogin = state.servers.filter(s => !s.admin_user).map(s => s.name);
+  $('#listener-note').textContent = [
+    rows.length === 500 ? 'Showing the newest 500.' : `${number.format(rows.length)} found.`,
+    noLogin.length ? `Not collected without an admin login: ${noLogin.join(', ')}.` : '',
+  ].join(' ');
+  table($('#sessions'), [
+    ['IP', r => r.ip, 'nowrap'],
+    ['Mount', r => r.mount],
+    ['Server', r => r.server],
+    ['Connected', r => when(r.connected), 'nowrap'],
+    ['Stayed', r => duration((r.disconnected ?? r.last_seen) - r.connected) + (r.disconnected ? '' : ' (online)'), 'nowrap'],
+    ['Player', r => r.user_agent],
+    ['Referer', r => r.referer],
+    ['User', r => r.username],
+  ], rows, 'No listeners found.');
+}
+
+async function loadEvents() {
+  table($('#events'), [
+    ['Time', e => when(e.ts), 'nowrap'],
+    ['Server', e => e.server ?? ''],
+    ['Event', e => e.kind.replace('_', ' '), 'nowrap'],
+    ['Details', e => e.message],
+  ], await api('/events'), 'Nothing has happened yet.');
+}
+
+$('nav').addEventListener('click', e => {
+  const view = e.target.dataset.view;
+  if (!view) return;
+  for (const b of $('nav').children) b === e.target ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
+  for (const m of document.querySelectorAll('main')) m.hidden = m.id !== view;
+  if (view === 'listeners') searchListeners();
+  if (view === 'log') loadEvents();
+});
+
+// ---- live updates ----
+
+async function refresh() {
+  state = await api('/overview');
+  if (!selected && state.servers.length) selected = { kind: 'servers', id: state.servers[0].id };
+  render();
+  // Redrawing under the pointer is annoying, and long ranges barely change.
+  const every = hours <= 6 ? 25 : 300;
+  if (Date.now() / 1000 - historyLoaded > every && !$('#charts').matches(':hover')) await loadHistory();
+}
+
+let queued = null;
+
+async function start() {
+  await refresh();
+  $('#login').hidden = true;
+  $('#app').hidden = false;
+  events?.close();
+  events = new EventSource('/api/live');
+  events.onopen = () => { $('#live').textContent = 'Live'; };
+  events.onerror = () => {
+    $('#live').textContent = 'Reconnecting…';
+    // The browser gives up for good after an HTTP error, so find out why.
+    if (events?.readyState === EventSource.CLOSED) setTimeout(() => start().catch(() => {}), 5000);
+  };
+  events.addEventListener('update', () => {
+    queued ??= setTimeout(() => { queued = null; refresh().catch(() => {}); }, 300);
+  });
+}
+
+start().catch(problem => { if ($('#login').hidden) { showLogin(); $('#login .error').textContent = problem.message; } });

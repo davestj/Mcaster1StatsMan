@@ -104,10 +104,7 @@ pub async fn add_server(
     admin: Option<(&str, &str)>,
 ) -> Result<u32> {
     ensure!(!name.trim().is_empty(), "server name is empty");
-    ensure!(
-        (MIN_INTERVAL_S..=MAX_INTERVAL_S).contains(&interval_s),
-        "poll interval must be {MIN_INTERVAL_S} to {MAX_INTERVAL_S} seconds"
-    );
+    check_interval(interval_s)?;
     let sealed = admin.map(|(_, password)| vault.encrypt(password, base_url)).transpose()?;
     let done = sqlx::query(
         "INSERT INTO servers (name, base_url, poll_interval_s, admin_user, admin_password_enc)
@@ -143,12 +140,40 @@ pub async fn find_server(db: &MySqlPool, name_or_id: &str) -> Result<Server> {
     .with_context(|| format!("no server called {name_or_id}"))
 }
 
+pub async fn server_by_id(db: &MySqlPool, id: u32) -> sqlx::Result<Option<Server>> {
+    sqlx::query_as(
+        "SELECT id, name, base_url, poll_interval_s, admin_user, admin_password_enc
+         FROM servers WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
 pub async fn set_enabled(db: &MySqlPool, id: u32, enabled: bool) -> Result<()> {
     sqlx::query("UPDATE servers SET enabled = ? WHERE id = ?")
         .bind(enabled)
         .bind(id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+pub async fn set_interval(db: &MySqlPool, id: u32, interval_s: u32) -> Result<()> {
+    check_interval(interval_s)?;
+    sqlx::query("UPDATE servers SET poll_interval_s = ? WHERE id = ?")
+        .bind(interval_s)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+fn check_interval(interval_s: u32) -> Result<()> {
+    ensure!(
+        (MIN_INTERVAL_S..=MAX_INTERVAL_S).contains(&interval_s),
+        "poll interval must be {MIN_INTERVAL_S} to {MAX_INTERVAL_S} seconds"
+    );
     Ok(())
 }
 

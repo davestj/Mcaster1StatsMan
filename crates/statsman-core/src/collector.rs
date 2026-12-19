@@ -3,24 +3,31 @@
 use crate::crypto::Vault;
 use crate::db::{self, Server};
 use crate::dnas::{Client, Listener, Mount, MountInfo, Status};
+use crate::maintenance;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use sqlx::pool::PoolConnection;
 use sqlx::{MySql, MySqlConnection, MySqlPool, QueryBuilder};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// How often to look for Start/Stop and server list changes.
 const RELOAD: Duration = Duration::from_secs(2);
+const MAINTENANCE: Duration = Duration::from_secs(60);
+/// Limit for fetching all listener lists of one server.
+const AUDIENCE_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Clone)]
 pub struct Collector {
     pub db: MySqlPool,
     pub vault: Vault,
     pub client: Client,
+    /// Goes up whenever there is something new to show.
+    pub updates: watch::Sender<u64>,
 }
 
 /// What we remember about a server between polls.
@@ -94,6 +101,17 @@ impl Collector {
         let mut tasks: HashMap<u32, (Server, JoinHandle<()>)> = HashMap::new();
         let mut was_running = None;
         let mut trouble = false;
+        let db = self.db.clone();
+        let maintenance = tokio::spawn(async move {
+            let mut timer = tokio::time::interval(MAINTENANCE);
+            timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                timer.tick().await;
+                if let Err(e) = maintenance::run(&db, Utc::now()).await {
+                    warn!("history summary failed, will retry: {e:#}");
+                }
+            }
+        });
         tokio::pin!(shutdown);
         loop {
             match self.check_database(&mut lock).await {
@@ -104,6 +122,7 @@ impl Collector {
                     if was_running != Some(running) {
                         info!("collector {}", if running { "started" } else { "stopped" });
                         was_running = Some(running);
+                        self.updates.send_modify(|n| *n += 1);
                     }
                     self.reconcile(&mut tasks, wanted);
                 }
@@ -119,6 +138,8 @@ impl Collector {
                 _ = tokio::time::sleep(RELOAD) => {}
             }
         }
+        maintenance.abort();
+        let _ = maintenance.await;
         for (_, task) in tasks.into_values() {
             task.abort();
             let _ = task.await;
@@ -161,6 +182,8 @@ impl Collector {
         let mut timer = tokio::time::interval(Duration::from_secs(seconds.into()));
         timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut state = None;
+        // Log changes, not every poll: this runs for months.
+        let mut was_up = None;
         loop {
             timer.tick().await;
             if state.is_none() {
@@ -175,11 +198,19 @@ impl Collector {
             let Some(state) = &mut state else { continue };
             match self.poll(&server, state).await {
                 Ok(Outcome::Up { listeners, live_mounts, sessions }) => {
-                    info!(server = server.name, listeners, live_mounts, sessions, "saved");
+                    if was_up.replace(true) != Some(true) {
+                        info!(server = server.name, listeners, live_mounts, "server is up");
+                    }
+                    debug!(server = server.name, listeners, live_mounts, sessions, "saved");
                 }
-                Ok(Outcome::Down(error)) => warn!(server = server.name, "down: {error}"),
+                Ok(Outcome::Down(error)) => {
+                    if was_up.replace(false) != Some(false) {
+                        warn!(server = server.name, "server is down: {error}");
+                    }
+                }
                 Err(e) => warn!(server = server.name, "sample not saved: {e:#}"),
             }
+            self.updates.send_modify(|n| *n += 1);
         }
     }
 
@@ -200,7 +231,10 @@ impl Collector {
                 return Ok(Outcome::Down(error));
             }
         };
-        let (audience, listener_error) = self.fetch_audience(server, &status).await;
+        let (audience, listener_error) =
+            tokio::time::timeout(AUDIENCE_TIMEOUT, self.fetch_audience(server, &status))
+                .await
+                .unwrap_or_else(|_| (HashMap::new(), Some("listener details: too slow".into())));
 
         let mut tx = self.db.begin().await?;
         save_server(&mut tx, server.id, &mut next, &status, now, elapsed).await?;

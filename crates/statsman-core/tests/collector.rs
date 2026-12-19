@@ -104,7 +104,12 @@ async fn full_story() {
     assert!(db::add_server(&pool, &vault, "other", &url, 10, None).await.is_err(), "same URL");
     assert!(db::add_server(&pool, &vault, "fast", "https://x", 1, None).await.is_err());
 
-    let collector = Collector { db: pool.clone(), vault, client: dnas::Client::new().unwrap() };
+    let collector = Collector {
+        db: pool.clone(),
+        vault,
+        client: dnas::Client::new().unwrap(),
+        updates: Default::default(),
+    };
     let server = db::enabled_servers(&pool).await.unwrap().remove(0);
     let mut state = State::load(&pool, id).await.unwrap();
 
@@ -187,8 +192,12 @@ async fn start_stop_and_single_collector() {
     let fake = Arc::new(Mutex::new(Fake { status: Some(STATUS.into()), listeners: vec![] }));
     let url = fake_dnas(fake).await;
     let vault = vault("run");
-    let collector =
-        Collector { db: pool.clone(), vault: vault.clone(), client: dnas::Client::new().unwrap() };
+    let collector = Collector {
+        db: pool.clone(),
+        vault: vault.clone(),
+        client: dnas::Client::new().unwrap(),
+        updates: Default::default(),
+    };
     let (quit, quit_rx) = tokio::sync::oneshot::channel::<()>();
     let running = tokio::spawn(async move {
         collector
@@ -216,4 +225,66 @@ async fn start_stop_and_single_collector() {
     quit.send(()).unwrap();
     running.await.unwrap().unwrap();
     Lock::acquire(&pool).await.expect("lock is released on shutdown").release().await;
+}
+
+#[tokio::test]
+async fn summaries_match_raw_data_and_old_detail_is_deleted() {
+    use chrono::{DateTime, Utc};
+    use statsman_core::maintenance;
+    let Some(pool) = fresh_db("rollup").await else { return };
+    let vault = vault("rollup");
+    maintenance::run(&pool, Utc::now()).await.expect("empty database is fine");
+    db::add_server(&pool, &vault, "s", "https://x", 30, None).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO mounts (server_id, mount, icy2) VALUES (1, '/a', '{}');
+         INSERT INTO server_samples (server_id, ts, up, listeners, kbytes_sent_delta)
+           SELECT 1, '2026-01-01 00:00:00' + INTERVAL seq*60 SECOND, seq % 10 != 0,
+                  IF(seq % 10 = 0, NULL, seq % 7), 2 FROM seq_0_to_4319;
+         INSERT INTO mount_samples (mount_id, ts, listeners, bytes_sent_delta)
+           SELECT 1, '2026-01-01 00:00:00' + INTERVAL seq*60 SECOND, seq % 7, 10
+           FROM seq_0_to_4319;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let at = |s: &str| -> DateTime<Utc> { s.parse().unwrap() };
+    let count = "SELECT COUNT(*) FROM mount_rollups";
+
+    // Day 3, 12:04: that hour and day are unfinished. Running twice changes nothing.
+    for _ in 0..2 {
+        maintenance::run(&pool, at("2026-01-03T12:04:00Z")).await.unwrap();
+        assert_eq!(one::<i64>(&pool, count).await, 60 * 12 + 60 + 2);
+    }
+    maintenance::run(&pool, at("2026-01-04T00:02:00Z")).await.unwrap();
+    assert_eq!(one::<i64>(&pool, count).await, 72 * 12 + 72 + 3);
+
+    for bucket in ["300", "3600", "86400"] {
+        let sums: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT CAST(SUM(samples) AS SIGNED), CAST(SUM(listeners_sum) AS SIGNED),
+                    MAX(listeners_max), CAST(SUM(bytes_sent) AS SIGNED)
+             FROM mount_rollups WHERE bucket_s = ?",
+        )
+        .bind(bucket)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let want: i64 = (0..4320).map(|s| s % 7).sum();
+        assert_eq!(sums, (4320, want, 6, 43200), "bucket {bucket}");
+        let up: (i64, i64) = sqlx::query_as(
+            "SELECT CAST(SUM(polls) AS SIGNED), CAST(SUM(polls_up) AS SIGNED)
+             FROM server_rollups WHERE bucket_s = ?",
+        )
+        .bind(bucket)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(up, (4320, 3888), "bucket {bucket}");
+    }
+
+    // Two weeks after day 2: exactly the first two days of detail are gone.
+    maintenance::run(&pool, at("2026-01-17T00:00:00Z")).await.unwrap();
+    assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM mount_samples").await, 1440);
+    assert_eq!(one::<i64>(&pool, "SELECT COUNT(*) FROM server_samples").await, 1440);
+    maintenance::run(&pool, at("2026-06-01T00:00:00Z")).await.unwrap();
+    assert_eq!(one::<i64>(&pool, count).await, 72 + 3, "hourly and daily are kept");
 }

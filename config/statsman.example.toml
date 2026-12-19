@@ -1,4 +1,4 @@
-# Only the database connection lives here. Servers are stored in the database.
+# Servers are stored in the database.
 [database]
 host = "localhost"
 port = 3306
@@ -6,3 +6,11 @@ port = 3306
 user = "root"
 password = ""
 name = "mcaster1_statsman"
+
+# Web interface: https://localhost:8943
+[web]
+enabled = true
+listen = "127.0.0.1:8943"        # this computer only; "0.0.0.0:8943" allows remote access
+names = []                       # extra host names for the automatic certificate
+# cert = "/path/fullchain.pem"   # use your own certificate instead; set both
+# key = "/path/privkey.pem"

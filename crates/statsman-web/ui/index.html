@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mcaster1 StatsMan</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<form id="login" hidden>
+  <h1>Mcaster1 StatsMan</h1>
+  <label>User <input name="username" autocomplete="username" required></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Log in</button>
+  <p class="error" role="alert"></p>
+</form>
+
+<div id="app" hidden>
+  <header>
+    <strong>Mcaster1 StatsMan</strong>
+    <nav>
+      <button data-view="overview" aria-current="page">Overview</button>
+      <button data-view="listeners">Listeners</button>
+      <button data-view="log">Log</button>
+    </nav>
+    <span class="grow"></span>
+    <span id="live" class="muted"></span>
+    <button id="collect"></button>
+    <button id="logout">Log out</button>
+  </header>
+
+  <main id="overview">
+    <section id="tiles" class="tiles"></section>
+    <section>
+      <div class="row"><h2>Servers</h2><span class="grow"></span><button id="add">Add server</button></div>
+      <form id="server-form" class="row" hidden>
+        <label>Name <input name="name" required maxlength="100"></label>
+        <label>URL <input name="url" required placeholder="https://dnas.example.com:9443"></label>
+        <label>Poll every (s) <input name="interval_s" type="number" min="10" max="3600" value="30" required></label>
+        <label>Admin user <input name="admin_user" autocomplete="off" placeholder="for listener IPs"></label>
+        <label>Admin password <input name="admin_password" type="password" autocomplete="new-password"></label>
+        <button class="primary">Save</button>
+        <p class="error" role="alert"></p>
+      </form>
+      <div class="scroll"><table id="servers"></table></div>
+    </section>
+    <section>
+      <div class="row">
+        <h2 id="history-title">History</h2><span class="grow"></span>
+        <div id="ranges" class="segments" role="group" aria-label="Time range">
+          <button data-hours="6" aria-pressed="true">6 hours</button>
+          <button data-hours="24" aria-pressed="false">24 hours</button>
+          <button data-hours="168" aria-pressed="false">7 days</button>
+          <button data-hours="720" aria-pressed="false">30 days</button>
+          <button data-hours="8760" aria-pressed="false">1 year</button>
+        </div>
+        <button id="as-table" aria-pressed="false">Table</button>
+      </div>
+      <div id="charts"></div>
+      <div id="songs"></div>
+    </section>
+    <section>
+      <h2>Mounts</h2>
+      <p class="muted">Select a mount to see its history and songs.</p>
+      <div class="scroll"><table id="mounts"></table></div>
+    </section>
+  </main>
+
+  <main id="listeners" hidden>
+    <section>
+      <form id="search" class="row">
+        <label>IP address or range <input name="ip" placeholder="192.0.2.0/24"></label>
+        <label class="check"><input name="online" type="checkbox"> Connected now only</label>
+        <button class="primary">Search</button>
+        <p class="error" role="alert"></p>
+      </form>
+      <p id="listener-note" class="muted"></p>
+      <div class="scroll"><table id="sessions"></table></div>
+    </section>
+  </main>
+
+  <main id="log" hidden>
+    <section><h2>Events</h2><div class="scroll"><table id="events"></table></div></section>
+  </main>
+</div>
+</body>
+</html>
