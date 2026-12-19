@@ -36,6 +36,13 @@ If the background service is running, the app only displays what it collects. Ot
 collects, sends uploads and serves the web page itself. They share one config file, and only
 one of them collects at a time. The app logs to `app.log` next to the config file.
 
+### Installers for macOS
+
+`scripts/build-macos.sh` makes a signed and notarized PKG and DMG in `installer/`. It needs
+Apple Developer ID certificates and a `notarytool` keychain profile; see the top of the script.
+Both contain the app and the `statsmand` command. The PKG also puts `statsmand` in
+`/usr/local/bin`. They are for Apple silicon Macs with macOS 12 or later.
+
 ## Run in the background
 
 ```bash
