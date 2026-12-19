@@ -1,0 +1,107 @@
+//! Local settings file (TOML). It only says how to reach the database;
+//! servers and all other settings live in the database itself.
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub database: Database,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Database {
+    pub host: String,
+    pub port: u16,
+    /// Unix socket path. When set it is used instead of host and port.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub socket: Option<PathBuf>,
+    pub user: String,
+    pub password: String,
+    pub name: String,
+}
+
+impl Default for Database {
+    fn default() -> Self {
+        Self {
+            host: "localhost".into(),
+            port: 3306,
+            socket: None,
+            user: "root".into(),
+            password: String::new(),
+            name: "mcaster1_statsman".into(),
+        }
+    }
+}
+
+// Written by hand so the password can never end up in a log.
+impl std::fmt::Debug for Database {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}@{}:{}/{}", self.user, self.host, self.port, self.name)
+    }
+}
+
+impl Config {
+    pub fn default_path() -> Result<PathBuf> {
+        let dirs = directories::ProjectDirs::from("com", "Mcaster1", "StatsMan")
+            .context("cannot find your home directory")?;
+        Ok(dirs.config_dir().join("statsman.toml"))
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).with_context(|| {
+            format!("cannot read {} (run `statsmand init` first)", path.display())
+        })?;
+        let config: Self =
+            toml::from_str(&text).with_context(|| format!("bad config in {}", path.display()))?;
+        let name = &config.database.name;
+        ensure!(
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "database name may only contain letters, digits and _"
+        );
+        Ok(config)
+    }
+
+    /// Writes a new file readable only by the current user. Never overwrites.
+    pub fn create(&self, path: &Path) -> Result<()> {
+        write_private_new(path, toml::to_string_pretty(self)?.as_bytes())
+    }
+}
+
+/// Creates a file only its owner can read; fails if it already exists.
+pub fn write_private_new(path: &Path, data: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file =
+        options.open(path).with_context(|| format!("cannot create {}", path.display()))?;
+    file.write_all(data)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_fill_missing_fields_and_typos_are_rejected() {
+        let config: Config = toml::from_str("[database]\nuser = \"statsman\"").unwrap();
+        assert_eq!(config.database.user, "statsman");
+        assert_eq!(config.database.port, 3306);
+        assert!(toml::from_str::<Config>("[database]\nusr = \"x\"").is_err());
+    }
+
+    #[test]
+    fn debug_output_hides_password() {
+        let db = Database { password: "hunter2".into(), ..Default::default() };
+        assert!(!format!("{db:?}").contains("hunter2"));
+    }
+}

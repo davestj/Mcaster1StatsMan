@@ -1,0 +1,31 @@
+{
+  "mcaster1stats": {
+    "admin": "admin@example.com", "host": "dnas.example.com", "server_id": "Mcaster1DNAS",
+    "server_start": "10/Dec/2026:21:07:11 -0800", "build": "2.5.3-test",
+    "sources": 1, "clients": 3, "listeners": 2,
+    "connections": 752819, "listener_connections": 587, "outgoing_kbitrate": 256,
+    "stream_kbytes_read": 533730340, "stream_kbytes_sent": 3557938,
+    "source": [
+      {
+        "mount": "/country-mp3-128", "server_name": "Country MP3 128k", "server_description": "Test",
+        "server_type": "audio/mpeg", "listenurl": "http://dnas.example.com:9330/country-mp3-128",
+        "genre": "Country", "title": "Hank Williams， Jr. - Family \"Tradition\"", "artist": "",
+        "source_ip": "192.0.2.1", "stream_start": "10/Dec/2026:21:07:17 -0800",
+        "metadata_updated": "18/Dec/2026:19:37:29 -0800", "max_listeners": "-1",
+        "bitrate": 128, "ice_bitrate": 128, "mpeg_samplerate": 44100, "mpeg_channels": 2,
+        "audio_samplerate": 44100, "audio_channels": 2,
+        "listeners": 2, "listener_peak": 4, "listener_connections": 21, "slow_listeners": 0,
+        "connected": 686035, "incoming_bitrate": 130232, "outgoing_kbitrate": 256,
+        "total_bytes_read": 10973724651, "total_bytes_sent": 1781553,
+        "icy2-version": "2.2", "icy2-track-title": "Family Tradition"
+      },
+      {
+        "mount": "/podcast", "server_name": "Placeholder", "title": "", "artist": "",
+        "source_ip": "", "stream_start": "", "metadata_updated": "", "max_listeners": "200",
+        "bitrate": 0, "ice_bitrate": 0, "audio_samplerate": 0, "audio_channels": 0,
+        "listeners": 0, "listener_peak": 0, "listener_connections": 0, "connected": 0,
+        "total_bytes_read": 0, "total_bytes_sent": 0, "mount_type": "podcast"
+      }
+    ]
+  }
+}

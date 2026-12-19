@@ -1,0 +1,8 @@
+# Only the database connection lives here. Servers are stored in the database.
+[database]
+host = "localhost"
+port = 3306
+# socket = "/tmp/mysql.sock"   # used instead of host and port when set
+user = "root"
+password = ""
+name = "mcaster1_statsman"
