@@ -10,6 +10,7 @@
 
 ### Platforms
 [![macOS](https://img.shields.io/badge/macOS-12%2B_Apple_Silicon-000000.svg)](#-macos-installers)
+[![FreeBSD](https://img.shields.io/badge/FreeBSD-15.1_(headless)-AB2B28.svg)](#freebsd)
 [![Linux](https://img.shields.io/badge/Linux-planned-lightgrey.svg)](#-roadmap)
 [![Windows](https://img.shields.io/badge/Windows-planned-lightgrey.svg)](#-roadmap)
 
@@ -124,6 +125,18 @@ cargo tauri build --bundles app
 The app and the command share one config file. The app logs to `app.log` next to it.
 
 ---
+
+## FreeBSD
+
+Built and tested on FreeBSD 15.1 (amd64) as a headless daemon; the desktop app is not built there.
+
+```sh
+pkg install rust mariadb105-server mariadb105-client
+cargo build --release -p statsmand
+```
+
+- MariaDB **10.5 or newer** is required (the migrations use `INET6` columns). MySQL 8 cannot run them.
+- Run `statsmand` as an unprivileged user with an explicit `--config` path.
 
 ## 🍎 macOS Installers
 
